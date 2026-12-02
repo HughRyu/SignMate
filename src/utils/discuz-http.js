@@ -9,6 +9,7 @@ import { parseNaixiAccount, readNaixiAccount, naixiAccountStep } from "./naixi-a
 import logger from "./logger.js";
 import { createHttpSession, getCookieForSite, htmlToText, pageTitleFromHtml, readText } from "./http-session.js";
 import { isNaixiAlreadySigned } from "./naixi-sign.js";
+import { kafanCheckinSucceeded } from "./kafan-result.js";
 
 export function wantsHttpMode(siteConfig = {}) {
   const explicit = siteConfig.experimental_signin_mode
@@ -392,6 +393,7 @@ async function runKafan(siteConfig, secrets) {
   const page = await openText(session, listUrl, steps, "HTTP 打开卡饭 dsu_amupper 页面");
   if (!loggedIn(page.text, page.title)) return { success: false, message: "卡饭登录态无效或 Cookie 不完整，请重新维护 Cookie", details: { signTime, pageTitle: page.title }, steps };
   let stats = parseKafanStats(page.text, cookie);
+  const beforeAddup = stats.addup;
   const alreadyByCookie = stats.last ? stats.last.slice(0, 10) === todayStamp() : false;
   const href = decodeHtml(page.html.match(/<a[^>]+id=["']pper_a["'][^>]+href=["']([^"']+)/i)?.[1] || page.html.match(/href=["']([^"']*ppersubmit=true[^"']*)/i)?.[1] || "");
   const hash = formHash(page.html, page.text);
@@ -408,7 +410,8 @@ async function runKafan(siteConfig, secrets) {
   const verify = await openText(session, listUrl, steps, "HTTP 复查卡饭签到状态");
   stats = parseKafanStats(`${submit.text} ${verify.text}`, cookie);
   const combined = `${submit.text} ${verify.text}`;
-  const ok = submit.res.status < 400 && /成功|已签到|今日|今天|特奖励|连续签到/.test(combined) && !/请先登录|失败|错误/.test(compactText(combined).slice(0, 800));
+  const delta = Number.isFinite(beforeAddup) && Number.isFinite(stats.addup) ? stats.addup - beforeAddup : null;
+  const ok = kafanCheckinSucceeded({ status: submit.res.status, submitText: submit.text, verifyText: verify.text, delta });
   return { success: ok, message: ok ? kafanMessage("签到成功", stats, signTime) : `签到失败：${compactText(combined).slice(0, 180)}`, details: { signTime, alreadySigned: false, clickedSignIn: true, checkinAction: ok ? "api_signed" : "api_failed", ...stats, totalDays: stats.addup, streakDays: stats.cons, pageTitle: verify.title || page.title }, steps };
 }
 

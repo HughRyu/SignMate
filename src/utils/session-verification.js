@@ -4,6 +4,9 @@ import ForumVisitDriver from "../drivers/forum-visit.js";
 import TiebaDriver from "../drivers/tieba.js";
 import PiggoDriver from "../drivers/piggo.js";
 import FengDriver from "../drivers/feng.js";
+import NodeLocDriver from "../drivers/nodeloc.js";
+import NodeSeekDriver from "../drivers/nodeseek.js";
+import V2EXDriver from "../drivers/v2ex.js";
 
 export const credentialGeneration = credential => createHash("sha256").update(JSON.stringify(credential || {})).digest("hex");
 export function classifySessionResult(result) {
@@ -32,7 +35,7 @@ export function createVerificationQueue({ state = runtimeState, resolveSite = as
         if (state.read().verification?.[key]?.generation !== generation) return;
         let status = "unconfirmed";
         try {
-          if (!["forum-visit", "sb-signin", "piggo", "feng", "tieba"].includes(site.driver)) status = "unsupported";
+          if (!["forum-visit", "sb-signin", "piggo", "feng", "tieba", "nodeloc", "nodeseek", "v2ex"].includes(site.driver)) status = "unsupported";
           else if (site.enabled === false) status = "disabled";
           else status = await probe(await resolveSite(site), secrets);
         } catch { /* Never store exception text which may contain credentials. */ }
@@ -48,6 +51,8 @@ export function createVerificationQueue({ state = runtimeState, resolveSite = as
 
 async function safeProbe(site, secrets) {
   if (site.site_offline) return "unconfirmed";
+  const ReadOnlyDriver = { nodeloc: NodeLocDriver, nodeseek: NodeSeekDriver, v2ex: V2EXDriver }[site.driver];
+  if (ReadOnlyDriver) return classifySessionResult(await new ReadOnlyDriver({ ...site, timeout: 10000, verify_only: true }, secrets).signIn());
   if (["forum-visit", "sb-signin"].includes(site.driver)) {
     // This driver performs only GET requests, never签到/回帖/领奖.
     return classifySessionResult(await new ForumVisitDriver({ ...site, timeout: 10000, verify_only: true }, secrets).signIn());

@@ -16,10 +16,11 @@ test("unknown drivers, offline exits and successful runs all retain operation me
       { key: "unknown", driver: "missing" },
       { key: "offline", driver: "fixture", proxy_mode: "on", proxy_available: false },
       { key: "denied", driver: "fixture", proxy_mode: "auto", proxy_last_mode: "offline", direct: { ok: false, reachable: true, status: 403 } },
+      { key: "denied-direct-label", driver: "fixture", proxy_mode: "auto", proxy_last_mode: "direct", proxy_direct_ok: false, proxy_url: "http://proxy.invalid:1999", proxy_available: true },
       { key: "success", driver: "fixture", proxy_mode: "off" },
     ]) {
       const result = await runSingle(site, {}, { source: "manual-batch" });
-      assert.equal(result.success, ["success", "denied"].includes(site.key));
+      assert.equal(result.success, ["success", "denied", "denied-direct-label"].includes(site.key));
       assert.equal(result.details.source, "manual-batch");
       assert.ok(result.details.runId);
       assert.ok(result.details.endedAt);

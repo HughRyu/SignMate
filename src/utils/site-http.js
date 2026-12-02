@@ -5,6 +5,7 @@
 // ============================================================
 
 import logger from "./logger.js";
+import { nodeLocOrigin, runNodeLocApi } from "../drivers/nodeloc-api.js";
 import { createHttpSession, getCookieForSite, htmlToText, pageTitleFromHtml, readJson, readText } from "./http-session.js";
 import { normalizeProxyUrl } from "./proxy.js";
 import { alreadyRedeemed, collectV2EXDailyRedeemCandidates, findV2EXDailyRedeemHref, v2exHttpUserAgent } from "../drivers/v2ex-utils.js";
@@ -150,66 +151,18 @@ async function runChiphell(siteConfig = {}, secrets = {}) {
   };
 }
 
-function pickUserName(current = {}) {
-  return current?.username || current?.name || "";
-}
-
-function findDirectoryItem(directory = {}, userId, username) {
-  const items = directory?.directory_items || [];
-  return items.find(item => item.id === userId || item.user?.id === userId || item.user?.username === username) || null;
-}
-
-async function getJson(session, path, steps, label) {
-  const res = await session.get(path, { headers: { accept: "application/json, text/plain, */*" } });
-  const { json, text } = await readJson(res);
-  steps.push({ label, ok: res.status >= 200 && res.status < 400 && !!json, status: res.status, detail: json ? "JSON OK" : compactText(text).slice(0, 140) });
-  return { res, json, text };
-}
-
 async function runNodeLoc(siteConfig = {}, secrets = {}) {
-  const signTime = formatTime();
-  const steps = [];
-  const { session, error } = buildSession(siteConfig, secrets);
-  if (error) return { success: false, message: error, steps };
-  const origin = String(siteConfig.base_url || "https://www.nodeloc.com").replace(/\/+$/, "");
-  logger.info(`[NodeLoc/API] HTTP 读取当前用户 → ${origin}/session/current.json`);
-  const currentRes = await getJson(session, `${origin}/session/current.json`, steps, "HTTP 读取当前用户");
-  const current = currentRes.json?.current_user || {};
-  const username = pickUserName(current);
-  if (!current?.id || !username) {
-    const home = await getHtml(session, `${origin}/`);
-    steps.push({ label: "HTTP 打开 NodeLoc 首页", ok: home.res.status >= 200 && home.res.status < 400, status: home.res.status, detail: `${origin}/` });
-    const challenge = looksLikeJsChallenge(home.text, home.html);
-    return { success: false, message: challenge ? "NodeLoc HTTP 遇到 JS/验证页，需要浏览器兜底" : `NodeLoc 登录态无效或 Cookie 不完整，请重新维护 Cookie（current_user HTTP ${currentRes.res.status || "unknown"}）`, details: { signTime, pageTitle: home.title, checkinAction: challenge ? "api_challenge" : "api_login_failed" }, steps };
-  }
-  const [userRes, dirRes, dailyRes] = await Promise.all([
-    getJson(session, `${origin}/u/${encodeURIComponent(username)}.json`, steps, "HTTP 读取用户资料").catch(err => ({ json: null, error: err.message })),
-    getJson(session, `${origin}/directory_items.json?period=all&order=likes_received`, steps, "HTTP 读取总榜数据").catch(err => ({ json: null, error: err.message })),
-    getJson(session, `${origin}/directory_items.json?period=daily&order=likes_received`, steps, "HTTP 读取日榜数据").catch(err => ({ json: null, error: err.message })),
-  ]);
-  const user = userRes.json?.user || {};
-  const dirItem = findDirectoryItem(dirRes.json, current.id, username);
-  const dailyDirItem = findDirectoryItem(dailyRes.json, current.id, username);
-  const score = dirItem?.gamification_score ?? user?.gamification_score ?? current?.gamification_score ?? null;
-  const rawTodayEnergy = dailyDirItem?.gamification_score ?? dailyDirItem?.daily_score ?? dailyDirItem?.score_today ?? dirItem?.daily_score ?? dirItem?.score_today ?? user?.daily_score ?? user?.score_today ?? current?.daily_score ?? current?.score_today ?? null;
-  const todayEnergy = Number.isFinite(rawTodayEnergy) && rawTodayEnergy > 0 ? rawTodayEnergy : null;
-  const daysVisited = dirItem?.days_visited ?? user?.days_visited ?? null;
-  const postCount = dirItem?.post_count ?? user?.post_count ?? null;
-  const likesReceived = dirItem?.likes_received ?? user?.likes_received ?? null;
-  const trustLevel = current.trust_level ?? user.trust_level ?? null;
-  const metricParts = [];
-  if (Number.isFinite(todayEnergy)) metricParts.push(`今日能量 ${todayEnergy}`);
-  if (Number.isFinite(score)) metricParts.push(`总能量 ${score}`);
-  if (Number.isFinite(daysVisited)) metricParts.push(`访问 ${daysVisited} 天`);
-  if (Number.isFinite(postCount)) metricParts.push(`帖子 ${postCount}`);
-  steps.push({ label: "HTTP 汇总活跃/能量数据", ok: true, detail: metricParts.join("；") || "已完成访问" });
-  return {
-    success: true,
-    message: `${metricParts.join("；") || "检查完成"}；签到时间：${signTime}`,
-    details: { signTime, username, totalEnergy: Number.isFinite(score) ? score : null, rewardEnergy: Number.isFinite(todayEnergy) ? todayEnergy : null, totalDays: Number.isFinite(daysVisited) ? daysVisited : null, postCount: Number.isFinite(postCount) ? postCount : null, likesReceived: Number.isFinite(likesReceived) ? likesReceived : null, trustLevel: Number.isFinite(trustLevel) ? trustLevel : null, checkinAction: "api_keepalive" },
-    raw: { current_user: current, directory: dirItem, dailyDirectory: dailyDirItem, user: { id: user.id, username: user.username, trust_level: user.trust_level } },
-    steps,
-  };
+  const origin = nodeLocOrigin(siteConfig.base_url);
+  const { session, error } = buildSession({ ...siteConfig, base_url: origin }, secrets);
+  if (error) return { success: false, message: error, steps: [] };
+  return runNodeLocApi({ verifyOnly: siteConfig.verify_only === true,
+    request: async (path, options) => {
+      const response = await session.request(path, { ...options, redirect: "manual",
+        headers: { Accept: "application/json", Origin: origin, Referer: origin + "/", ...options.headers } });
+      const { json, text } = await readJson(response);
+      return { status: response.status, json, text: json ? "" : text.slice(0, 1500) };
+    },
+  });
 }
 
 function includesV2Login(html = "") {
@@ -319,6 +272,8 @@ async function runV2EX(siteConfig = {}, secrets = {}) {
   if (looksLikeJsChallenge(daily.text, daily.html)) return { success: false, message: "V2EX HTTP 遇到 JS/验证页，需要浏览器兜底", details: { signTime, pageTitle: daily.title, checkinAction: "api_challenge" }, steps };
   if (!(daily.res.status >= 200 && daily.res.status < 300)) return { success: false, message: `V2EX HTTP ${daily.res.status}，需要浏览器兜底`, details: { signTime, checkinAction: "api_http_error" }, steps };
   if (!includesV2Login(daily.html)) return { success: false, message: "V2EX 登录态无效或 Cookie 不完整，请重新维护 Cookie", details: { signTime, pageTitle: daily.title, checkinAction: "api_login_failed" }, steps };
+  if (siteConfig.verify_only === true) return { success: true, message: "V2EX 登录状态已确认（仅验证，未领取奖励）",
+    details: { signTime, authenticated: true, clickedSignIn: false, checkinAction: "api_verified" }, steps };
   if (v2AlreadyRedeemed(daily.text)) {
     const coinStats = mergeCoinStats(extractCoinStats(daily.text), await readV2Balance(session, origin, steps));
     const extra = coinMessage(coinStats);

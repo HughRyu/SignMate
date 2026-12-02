@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { testDirect, chooseProbeRoute } from "../src/utils/proxy.js";
+import { testDirect, chooseProbeRoute, selectProxyUrl } from "../src/utils/proxy.js";
 test("real HTTP probes reject denied/error pages and retry HEAD using GET", async () => {
   const server = createServer((req, res) => {
     if (req.url === "/fallback") res.statusCode = req.method === "HEAD" ? 405 : 200;
@@ -25,4 +25,15 @@ test("homepage HTTP denial does not block a working authenticated API route", ()
   assert.equal(chooseProbeRoute(denied, { ok: true }), "proxy");
   assert.equal(chooseProbeRoute({ ok: false }, denied), "proxy");
   assert.equal(chooseProbeRoute({ ok: false }, { ok: false }), "offline");
+});
+
+test("healthy proxy pool replaces a stale per-site proxy URL", () => {
+  const stale = "http://192.0.2.10:1999";
+  const healthy = "http://192.0.2.20:55001";
+  const proxy = {
+    urls: [stale, healthy],
+    url: stale,
+    health: { usableUrls: [healthy], proxies: [{ url: stale, ok: false }, { url: healthy, ok: true }] },
+  };
+  assert.equal(selectProxyUrl(proxy, stale), healthy);
 });

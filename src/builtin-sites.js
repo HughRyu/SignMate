@@ -33,6 +33,7 @@ export const BUILTIN_SITES = {
   "nodeseek": {
     "enabled": true,
     "driver": "nodeseek",
+    "cookie_required_names": ["session"],
     "schedule": "auto",
     "note": "NodeSeek 每日签到",
     "notify": true,
@@ -49,6 +50,7 @@ export const BUILTIN_SITES = {
   "v2ex": {
     "enabled": true,
     "driver": "v2ex",
+    "cookie_required_names": ["A2"],
     "schedule": "auto",
     "note": "V2EX 每日签到",
     "notify": true,
@@ -93,6 +95,7 @@ export const BUILTIN_SITES = {
   "nodeloc": {
     "enabled": true,
     "driver": "nodeloc",
+    "cookie_required_names": ["rc_t"],
     "schedule": "auto",
     "note": "NodeLoc 每日签到",
     "notify": true,

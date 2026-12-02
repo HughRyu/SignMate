@@ -34,7 +34,7 @@ async function setup({state = 'challenge', http = 'already', config = {}} = {}) 
   let httpSource = await readFile(new URL('src/utils/site-http.js',root),'utf8');
   httpSource = httpSource.replace('"./http-session.js"',JSON.stringify(data(sessionSource))).replace(/from "(\.[^"]+)"/g,(_,p)=>`from "${new URL(p,new URL('src/utils/site-http.js',root))}"`);
   let source = await readFile(new URL('src/drivers/v2ex.js',root),'utf8');
-  source = source.replace('"../utils/site-http.js"',JSON.stringify(data(httpSource))).replace('"../utils/browser.js"',JSON.stringify(data(`export const launchBrowser = globalThis.${id}.launchBrowser; export const resolveChromiumExecutablePath = async()=>'/not-used';`))).replace(/from "(\.[^"]+)"/g,(_,p)=>`from "${new URL(p,new URL('src/drivers/v2ex.js',root))}"`).replace('import("playwright-core")',`import("${new URL('node_modules/playwright-core/index.mjs',root)}")`);
+  source = source.replace('"../utils/site-http.js"',JSON.stringify(data(httpSource))).replace('"../utils/browser.js"',JSON.stringify(data(`export const launchBrowser = globalThis.${id}.launchBrowser; export const resolveChromiumExecutablePath = async()=>'/not-used'; export const parseBrowserProxy = value => value ? { server: value } : undefined;`))).replace(/from "(\.[^"]+)"/g,(_,p)=>`from "${new URL(p,new URL('src/drivers/v2ex.js',root))}"`).replace('import("playwright-core")',`import("${new URL('node_modules/playwright-core/index.mjs',root)}")`);
   const Driver = (await import(data(source))).default;
   return {driver:new Driver(site,secrets),calls,site,secrets};
 }
@@ -69,6 +69,20 @@ test('normal browser redeems once without HTTP fallback',async()=>{
 test('HTTP-first failure then browser challenge does not retry HTTP',async()=>{
  const {driver,calls}=await setup({http:'challenge',config:{signin_mode:'api-first'}});const result=await driver.signIn();
  assert.equal(result.success,false);assert.equal(result.details.pageState,'challenge');assert.equal(calls.http.length,1);
+});
+
+test('read-only verification never redeems an available browser reward',async()=>{
+ const {driver,calls}=await setup({state:'authenticated',http:'browser-claim',config:{verify_only:true}});
+ const result=await driver.signIn();
+ assert.equal(result.success,true);assert.equal(result.details.authenticated,true);
+ assert.equal(result.details.clickedSignIn,false);assert.equal(calls.claims,0);assert.equal(calls.http.length,0);
+});
+
+test('read-only browser challenge fallback never redeems an HTTP reward',async()=>{
+ const {driver,calls}=await setup({http:'claim',config:{verify_only:true}});
+ const result=await driver.signIn();
+ assert.equal(result.success,true);assert.equal(result.details.authenticated,true);
+ assert.equal(result.details.clickedSignIn,false);assert.equal(calls.claims,0);assert.equal(calls.http.length,1);
 });
 
 test('browser challenge reaches same-proxy real HTTP flow without claiming twice',async()=>{

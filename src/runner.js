@@ -436,8 +436,12 @@ export function loadConfig() {
   );
   const sites = Object.entries(mergedSites).filter(([, site]) => site.hidden !== true).map(([key, site]) => {
     const rawProxyMode = siteProxyMode(site);
-    const proxyUrl = site.proxy_url || selectProxyUrl(proxy) || "";
-    const hasUsableProxy = hasUsableProxyCandidate(proxy, site.proxy_url || "");
+    // Prefer a healthy pool member when an older per-site proxy URL is no
+    // longer reachable. Keeping the stale URL here made forced-proxy sites
+    // repeatedly hit the dead first entry even though the pool had a usable
+    // authenticated fallback.
+    const proxyUrl = selectProxyUrl(proxy, site.proxy_url || "") || "";
+    const hasUsableProxy = hasUsableProxyCandidate(proxy, proxyUrl || site.proxy_url || "");
     return {
       key,
       ...site,
@@ -496,7 +500,9 @@ export async function resolveProxyForSite(siteConfig, forceProxy = false) {
     siteConfig = { ...siteConfig, proxy_last_mode: chooseProbeRoute(siteConfig.direct, siteConfig.proxied) };
   }
   if (siteConfig.proxy_last_mode === "offline") return { ...siteConfig, site_offline: true, proxy_mode_used: "offline", proxy_reason: "probe_failed", offline_reason: "直连和代理探测均失败，请查看代理诊断" };
-  if (siteConfig.proxy_direct_ok === true || siteConfig.proxy_last_mode === "direct") {
+  // An HTTP-denied direct route is reachable but unusable for the site. Do not
+  // let a stale "direct" label override the explicit failed direct probe.
+  if (siteConfig.proxy_direct_ok === true || (siteConfig.proxy_direct_ok !== false && siteConfig.proxy_last_mode === "direct")) {
     logger.info(`[代理] ${siteConfig.note || siteConfig.driver} → 自动模式使用已保存判断：直连`);
     return { ...siteConfig, proxy_url: "", proxy_used: false, proxy_reason: "saved_direct", proxy_mode_used: "direct" };
   }

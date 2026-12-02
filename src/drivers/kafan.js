@@ -9,6 +9,7 @@ import BaseDriver from "./base.js";
 import logger from "../utils/logger.js";
 import { resolveChromiumExecutablePath, buildPlaywrightLaunchOptions } from "../utils/browser.js";
 import { wantsHttpMode, allowsHttpFallback, runDiscuzHttp } from "../utils/discuz-http.js";
+import { kafanAlreadySigned, kafanCheckinSucceeded } from "../utils/kafan-result.js";
 
 function normalizeCookieHeader(value = "") {
   return String(value || "")
@@ -302,14 +303,12 @@ export default class KafanDriver extends BaseDriver {
         .catch(() => "");
       stats = mergeStats(stats, parseProfileStats(profileTextAfter));
       const combined = compactText(`${submit.text || ""} ${bodyText}`);
-      const failureText = /请先登录|登录后|错误|失败|非法|已关闭/.test(combined.slice(0, 1000));
       const rewardSuccess = /累计签到\s*\d+\s*次|特奖励|明日签到将获得/.test(combined.slice(0, 1800));
-      const already = /已经|今日|今天|已签到|不要太勤快|下次再来|已签到|已签过/.test(combined.slice(0, 1800)) || (stats.last ? stats.last.slice(0, 10) === todayStamp() : false);
+      const already = kafanAlreadySigned(combined) || (stats.last ? stats.last.slice(0, 10) === todayStamp() : false);
       const beforeAddup = beforeStats.addup;
       const afterAddup = stats.addup;
       const delta = Number.isFinite(beforeAddup) && Number.isFinite(afterAddup) ? afterAddup - beforeAddup : null;
-      const success = (submit.ok || submit.status === 200) && !failureText && (rewardSuccess || already || (delta !== null && delta >= 0));
-      const finalSuccess = success || rewardSuccess || already || (delta !== null && delta > 0);
+      const finalSuccess = kafanCheckinSucceeded({ status: submit.status, submitText: submit.text, verifyText: bodyText, delta });
 
       return {
         success: finalSuccess,

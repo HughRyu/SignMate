@@ -104,11 +104,18 @@ export default class TiebaDriver extends BaseDriver {
     const data = await readJson(response);
     if (!response.ok) return { ok: false, message: `登录验证失败：HTTP ${response.status}`, status: response.status };
     if (data?.raw !== undefined) return { ok: false, failureType: "challenge", message: "贴吧要求人工确认登录或安全验证，请在相同出口处理", status: response.status };
-    if (![0, "0"].includes(data?.no) || !(Number(data?.data?.uid) > 0) || !data?.data?.tbs) {
-      const loggedOut = [false, 0, "0"].includes(data?.data?.is_login) || ([0, "0"].includes(data?.no) && [0, "0"].includes(data?.data?.uid));
+    const payload = data?.data || {};
+    const uid = payload.uid ?? data?.uid;
+    const tbs = payload.tbs || data?.tbs;
+    if (![0, "0"].includes(data?.no) || !(Number(uid) > 0) || !tbs) {
+      const loggedOut = [false, 0, "0"].includes(payload.is_login) || ([0, "0"].includes(data?.no) && !(Number(uid) > 0));
       return { ok: false, failureType: loggedOut ? "auth_expired" : "unconfirmed", message: loggedOut ? "贴吧登录态已失效，请更新 Cookie" : "贴吧登录接口异常，暂未确认 Cookie 是否失效", status: response.status };
     }
-    return { ok: true, tbs: data.data.tbs, status: response.status };
+    const rawForums = payload.like_forum || data?.like_forum;
+    const forums = Array.isArray(rawForums)
+      ? unique(rawForums.map(f => typeof f?.forum_name === "string" ? f.forum_name.trim() : "").filter(Boolean))
+      : null;
+    return { ok: true, tbs, uid: Number(uid), status: response.status, forums };
   }
 
   async getForumList(cookie) {
@@ -178,7 +185,7 @@ export default class TiebaDriver extends BaseDriver {
     }
 
     logger.info("[百度贴吧] 步骤 2/4：读取关注贴吧列表");
-    const forums = await this.getForumList(cookie);
+    const forums = login.forums || await this.getForumList(cookie);
     if (forums.length === 0) {
       return {
         success: false,

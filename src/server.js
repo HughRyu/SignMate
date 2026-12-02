@@ -1,3 +1,5 @@
+import { selectCookieCloudCookies } from "./utils/cookiecloud-cookies.js";
+import { nodeLocOrigin } from "./drivers/nodeloc-api.js";
 import { cardMetricLimit, cardMetricOptions, defaultCardMetrics, selectedCardMetrics, validCardMetricSelection } from "./utils/card-metrics.js";
 import { failurePolicy } from "./utils/failure-policy.js";
 import { operations, healthReport } from "./utils/operations.js";
@@ -706,34 +708,6 @@ async function fetchCookieCloud({ host, uuid, password, timeout = 15000 }) {
   }
 }
 
-function cookieDomainMatch(hostname = "", domain = "") {
-  const host = String(hostname || "").toLowerCase().replace(/^www\./, "");
-  const clean = String(domain || "").toLowerCase().replace(/^\./, "").replace(/^www\./, "");
-  return !!host && !!clean && (host === clean || host.endsWith(`.${clean}`) || clean.endsWith(`.${host}`));
-}
-
-function cookieExpiresOk(cookie = {}) {
-  const exp = Number(cookie.expirationDate || cookie.expires || 0);
-  return !Number.isFinite(exp) || exp <= 0 || exp > Date.now() / 1000;
-}
-
-function cookieToHeader(cookies = []) {
-  const seen = new Set();
-  const pairs = [];
-  // CookieCloud may provide several records with the same name but different paths/domains.
-  // Keep the newest occurrence for duplicate names instead of the first stale one; some sites
-  // (notably Discuz/Chiphell) reject login when an old duplicate auth cookie is kept.
-  for (const item of [...cookies].reverse()) {
-    if (!item || !item.name || item.value == null || !cookieExpiresOk(item)) continue;
-    const name = String(item.name).trim();
-    const value = String(item.value);
-    if (!name || seen.has(name)) continue;
-    seen.add(name);
-    pairs.unshift(`${name}=${value}`);
-  }
-  return normalizeCookieValue(pairs.join("; "));
-}
-
 function cookieHeaderNames(cookie = "") {
   return new Set(String(cookie || "")
     .split(";")
@@ -771,6 +745,7 @@ function missingRequiredCookieNames(cookie = "", required = []) {
 }
 
 function shouldSkipCookieCloudOverwrite({ item, existingSecret = {} } = {}) {
+  if (item?.cookieImportError) return { key: item.key, name: item.name || item.key, reason: item.cookieImportError };
   const required = Array.isArray(item?.requiredCookieNames) ? item.requiredCookieNames : [];
   if (!required.length) return null;
   const newMissing = missingRequiredCookieNames(item.cookie, required);
@@ -803,15 +778,17 @@ function filterCookieCloudWrites(matches = [], secrets = {}) {
 
 function buildCookieCloudMatches(cookieData = {}, { includeDisabled = false } = {}) {
   const { sites, secrets = {} } = loadConfig();
-  const domainBuckets = Object.entries(cookieData || {}).map(([domain, cookies]) => ({ domain, cookies: Array.isArray(cookies) ? cookies : [] }));
   return sites.map(site => {
     const key = site.key || site.driver;
-    const baseUrl = site.base_url || "";
+    let baseUrl = site.base_url || "";
+    try { if (site.driver === "nodeloc") baseUrl = nodeLocOrigin(site.base_url); }
+    catch { return null; }
     let hostname = "";
     try { hostname = new URL(baseUrl).hostname; } catch {}
-    const matched = domainBuckets.filter(bucket => cookieDomainMatch(hostname, bucket.domain));
-    const cookies = matched.flatMap(bucket => bucket.cookies);
-    const cookie = cookieToHeader(cookies);
+    let imported;
+    try { imported = selectCookieCloudCookies(cookieData, baseUrl); }
+    catch { return null; }
+    const { cookie } = imported;
     return {
       key,
       name: site.note || key,
@@ -820,8 +797,10 @@ function buildCookieCloudMatches(cookieData = {}, { includeDisabled = false } = 
       category: site.category || "forum",
       baseUrl,
       host: hostname,
-      matchedDomains: matched.map(x => x.domain),
-      cookieCount: cookies.filter(cookieExpiresOk).length,
+      matchedDomains: imported.matchedDomains,
+      cookieCount: imported.cookieCount,
+      cookieNames: imported.cookieNames,
+      cookieImportError: imported.cookieImportError,
       cookieMasked: maskSecret(cookie),
       hasCookie: Boolean(cookie),
       signmateHasCookie: !isPlaceholderSecret((secrets[key] || {}).cookie || (secrets[key] || {}).session_only || (secrets[key] || {}).userInfo || (secrets[key] || {}).userInfoShared || (secrets[key] || {})["userInfo-shared"] || (secrets[key] || {}).accessToken || ""),
@@ -829,7 +808,7 @@ function buildCookieCloudMatches(cookieData = {}, { includeDisabled = false } = 
       missingRequiredCookieNames: missingRequiredCookieNames(cookie, requiredCookieNamesForSite(site)),
       cookie,
     };
-  }).filter(item => (includeDisabled || item.enabled) && item.hasCookie);
+  }).filter(item => item && (includeDisabled || item.enabled) && (item.hasCookie || item.cookieImportError));
 }
 
 function publicCookieCloudMatches(matches = []) {

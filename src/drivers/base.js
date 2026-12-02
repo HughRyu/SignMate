@@ -44,6 +44,10 @@ export default class BaseDriver {
         return { ...result, details: { ...result.details, retries: attempt, attempts: attempt + 1 } };
       } catch (err) {
         lastError = err;
+        if (/ERR_INVALID_AUTH_CREDENTIALS|ERR_PROXY_AUTH_UNSUPPORTED/.test(err.message)) {
+          return { success: false, message: "浏览器代理认证失败，请检查代理凭据；无法据此判断 Cookie 是否有效",
+            details: { failureType: "proxy_auth", retries: attempt, attempts: attempt + 1 } };
+        }
         logger.warn(`[${this.name}] 签到失败 (attempt ${attempt + 1}/${retry + 1}): ${err.message}`);
 
         if (attempt < retry) {

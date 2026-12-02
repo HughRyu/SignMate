@@ -42,6 +42,25 @@ export async function resolveChromiumExecutablePath(chromium) {
   return discoverPlaywrightChromiumPath() || discoverLocalChromiumPath() || detected;
 }
 
+// Playwright expects proxy credentials as separate fields. Passing a URL with
+// embedded credentials as `server` makes Chromium report
+// ERR_INVALID_AUTH_CREDENTIALS for authenticated proxy endpoints.
+export function parseBrowserProxy(value = "") {
+  const raw = String(value || "").trim();
+  if (!raw) return undefined;
+  try {
+    const url = new URL(/^[a-z][a-z\d+.-]*:\/\//i.test(raw) ? raw : `http://${raw}`);
+    const server = `${url.protocol}//${url.hostname}${url.port ? `:${url.port}` : ""}`;
+    return {
+      server,
+      ...(url.username ? { username: decodeURIComponent(url.username) } : {}),
+      ...(url.password ? { password: decodeURIComponent(url.password) } : {}),
+    };
+  } catch {
+    return { server: raw };
+  }
+}
+
 function truthy(value = "") {
   return ["1", "true", "yes", "on", "cloak"].includes(String(value || "").trim().toLowerCase());
 }
@@ -87,7 +106,9 @@ export function buildCloakLaunchOptions({ headless = true, proxy, args = [], tim
     geoip: truthy(process.env.SIGNMATE_CLOAK_GEOIP ?? siteConfig.cloak_geoip),
     args: mergedArgs,
   };
-  if (proxy) options.proxy = typeof proxy === "string" ? proxy : proxy.server || proxy;
+  // CloakBrowser accepts Playwright's proxy object. Flattening it to `server`
+  // silently discards HTTP proxy credentials after parseBrowserProxy splits them.
+  if (proxy) options.proxy = typeof proxy === "string" ? parseBrowserProxy(proxy) : { ...proxy };
   if (timeout) options.timeout = timeout;
   if (process.env.SIGNMATE_CLOAK_LOCALE || siteConfig.cloak_locale) options.locale = process.env.SIGNMATE_CLOAK_LOCALE || siteConfig.cloak_locale;
   if (process.env.SIGNMATE_CLOAK_TIMEZONE || siteConfig.cloak_timezone) options.timezone = process.env.SIGNMATE_CLOAK_TIMEZONE || siteConfig.cloak_timezone;

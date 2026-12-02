@@ -1,6 +1,6 @@
 import BaseDriver from "./base.js";
 import { chromium } from "playwright-core";
-import { launchBrowser, resolveChromiumExecutablePath } from "../utils/browser.js";
+import { launchBrowser, resolveChromiumExecutablePath, parseBrowserProxy } from "../utils/browser.js";
 import { classifyForumPage } from "./forum-visit.js";
 import { parseForumAccount } from "../utils/forum-account.js";
 import { parse } from "parse5";
@@ -36,8 +36,7 @@ export default class SbSigninDriver extends BaseDriver {
     if (new URL(this.siteConfig.base_url || BASE).origin !== BASE) return { success: false, message: "烧饼签到仅支持 sb.sb 原站" };
     let proxy;
     if (this.siteConfig.proxy_url) {
-      const u = new URL(this.siteConfig.proxy_url);
-      proxy = { server: u.origin, ...(u.username ? { username: decodeURIComponent(u.username), password: decodeURIComponent(u.password) } : {}) };
+      proxy = parseBrowserProxy(this.siteConfig.proxy_url);
     }
     let browser, submitted = false;
     const steps = [];

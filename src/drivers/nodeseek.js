@@ -13,7 +13,7 @@
 import BaseDriver from "./base.js";
 import { postJSON } from "../utils/http.js";
 import logger from "../utils/logger.js";
-import { resolveChromiumExecutablePath, buildPlaywrightLaunchOptions } from "../utils/browser.js";
+import { resolveChromiumExecutablePath, launchBrowser, parseBrowserProxy } from "../utils/browser.js";
 
 function normalizeCookieHeader(value = "") {
   return String(value || "")
@@ -49,7 +49,7 @@ function parseCookieHeader(header, domain = ".nodeseek.com") {
 }
 
 function isAlreadySigned(message = "") {
-  return /已完成签到|请勿重复|已经签到|今日签到/.test(message);
+  return /已完成签到|请勿重复|已经签到|今日已签到|今天已签到/.test(message);
 }
 
 function formatSignTime(date = new Date()) {
@@ -138,7 +138,7 @@ function buildSuccessMessage(baseMessage, details = {}) {
 export default class NodeSeekDriver extends BaseDriver {
   async signIn() {
     const mode = String(this.siteConfig.experimental_signin_mode || this.siteConfig.protocol_mode || process.env.SIGNMATE_EXPERIMENTAL_SIGNIN_MODE || "api-first").trim().toLowerCase();
-    const preferFetch = !["playwright", "browser", "off", "false", "0", "disabled"].includes(mode);
+    const preferFetch = this.siteConfig.verify_only !== true && !["playwright", "browser", "off", "false", "0", "disabled"].includes(mode);
     const allowPlaywrightFallback = this.siteConfig.api_fallback_playwright !== false
       && this.siteConfig.protocol_fallback_playwright !== false
       && process.env.SIGNMATE_API_FALLBACK_PLAYWRIGHT !== "false";
@@ -153,7 +153,11 @@ export default class NodeSeekDriver extends BaseDriver {
       return await this.signInWithPlaywright();
     } catch (err) {
       logger.warn(`[NodeSeek] Playwright 签到失败: ${err.message}`);
-      if (!preferFetch && this.siteConfig.playwright_fallback_fetch === true) {
+      if (/ERR_INVALID_AUTH_CREDENTIALS|ERR_PROXY_AUTH_UNSUPPORTED/.test(err.message)) {
+        return { success: false, message: "NodeSeek 浏览器代理认证失败，请检查代理凭据；无法据此判断 Cookie 是否有效",
+          details: { failureType: "proxy_auth" } };
+      }
+      if (this.siteConfig.verify_only !== true && !preferFetch && this.siteConfig.playwright_fallback_fetch === true) {
         return this.signInWithFetch();
       }
       return { success: false, message: `Playwright 签到失败: ${err.message}` };
@@ -161,7 +165,7 @@ export default class NodeSeekDriver extends BaseDriver {
   }
 
   getCookie() {
-    const secrets = this.secrets?.nodeseek || {};
+    const secrets = this.secrets?.[this.siteConfig.key || "nodeseek"] || this.secrets?.nodeseek || {};
     let cookie = secrets.cookie;
     if (!cookie && secrets.session_only) {
       cookie = `session=${secrets.session_only};`;
@@ -192,16 +196,16 @@ export default class NodeSeekDriver extends BaseDriver {
     }
 
     const origin = base_url.replace(/\/$/, "");
-    const proxy = proxy_url ? { server: proxy_url } : undefined;
-    logger.info(`[NodeSeek] 步骤 1/5：启动 Playwright 浏览器${proxy_url ? `，代理: ${proxy_url}` : ""}`);
+    const proxy = proxy_url ? parseBrowserProxy(proxy_url) : undefined;
+    logger.info(`[NodeSeek] 步骤 1/5：启动浏览器${proxy_url ? "，已配置代理" : ""}`);
 
-    const browser = await chromium.launch(buildPlaywrightLaunchOptions({
+    const browser = await launchBrowser({ chromium, siteConfig: this.siteConfig, launchOptions: {
       executablePath: chromium_executable_path,
       headless: true,
       proxy,
       args: ["--disable-blink-features=AutomationControlled", "--no-sandbox"],
       timeout,
-    }));
+    } });
 
     try {
       const context = await browser.newContext({
@@ -225,12 +229,27 @@ export default class NodeSeekDriver extends BaseDriver {
       const bodyPreview = bodyText.replace(/\s+/g, " ").slice(0, 160);
       logger.info(`[NodeSeek] 步骤 4/5：页面状态 ${board?.status() || "unknown"} | ${title} | ${bodyPreview}`);
 
-      if (/Just a moment|Checking your browser|请稍候|验证/.test(title + bodyText)) {
-        return { success: false, message: "Cloudflare 验证未通过，请确认代理出口和浏览器 Cookie/cf_clearance" };
+      const challenge = /Just a moment|Checking your browser|请稍候|Attention Required/i.test(title)
+        || /Checking your browser|Verifying you are human|正在安全验证/i.test(bodyText)
+        || await page.locator('#challenge-running, #challenge-stage, form#challenge-form').count() > 0;
+      if (challenge) {
+        return { success: false, message: "Cloudflare 验证未通过，请确认代理出口和浏览器 Cookie/cf_clearance", details: { failureType: "challenge" } };
+      }
+
+      if (this.siteConfig.verify_only === true) {
+        const authenticated = await page.evaluate(() => {
+          const user = globalThis.__config__?.user || globalThis.meCard?.user;
+          return Boolean(user && (user.member_id || user.id || user.username));
+        });
+        return { success: authenticated,
+          message: authenticated ? "NodeSeek 登录状态已确认（仅验证，未执行签到）" : "NodeSeek 页面未确认登录用户，不能据此判定 Cookie 失效",
+          details: { authenticated, clickedSignIn: false, ...(!authenticated ? { failureType: "unconfirmed" } : {}) } };
       }
 
       logger.info(`[NodeSeek] 步骤 5/5：在浏览器页面内提交签到请求`);
-      const result = await page.evaluate(async () => {
+      const result = await page.evaluate(async (limitMs) => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), limitMs);
         const res = await fetch("/api/attendance?random=true", {
           method: "POST",
           credentials: "include",
@@ -239,7 +258,9 @@ export default class NodeSeekDriver extends BaseDriver {
             "Accept": "application/json, text/plain, */*",
           },
           body: "{}",
+          signal: controller.signal,
         });
+        clearTimeout(timer);
         const text = await res.text();
         let data = null;
         try { data = JSON.parse(text); } catch {}
@@ -249,7 +270,7 @@ export default class NodeSeekDriver extends BaseDriver {
           text: text.slice(0, 1000),
           data,
         };
-      });
+      }, Math.min(Number(timeout) || 60000, 15000));
 
       logger.info(`[NodeSeek] 签到接口 HTTP ${result.status} | ${result.text.replace(/\s+/g, " ").slice(0, 300)}`);
       const apiMessage = result.data?.message || result.data?.error || result.text || `HTTP ${result.status}`;
@@ -260,8 +281,8 @@ export default class NodeSeekDriver extends BaseDriver {
       const levelStats = nodeSeekLevelStats(totalChickenLegs);
       const attendanceRank = finiteNumber(pageStats.attendanceRank);
       const attendanceTotalParticipants = finiteNumber(pageStats.attendanceTotalParticipants);
-      const alreadySigned = isAlreadySigned(apiMessage);
-      const success = result.status >= 200 && result.status < 300 && (result.data?.success !== false);
+      const alreadySigned = Boolean(result.data) && isAlreadySigned(apiMessage);
+      const success = result.status >= 200 && result.status < 300 && result.data?.success === true;
 
       if (success || alreadySigned) {
         const message = buildSuccessMessage(apiMessage, { rewardChickenLegs, totalChickenLegs, ...levelStats, alreadySigned, signTime });
@@ -331,10 +352,10 @@ export default class NodeSeekDriver extends BaseDriver {
 
     const signTime = formatSignTime();
     const rewardChickenLegs = extractChickenLegs(text);
-    if (response.status === 200) {
+    if (response.status === 200 && data?.success === true) {
       return { success: true, message: buildSuccessMessage(data?.message || "签到请求已发送", { rewardChickenLegs, signTime }), raw: data || text.slice(0, 500), details: { signTime, rewardChickenLegs } };
     }
-    if (isAlreadySigned(message)) {
+    if (data && isAlreadySigned(message)) {
       return { success: true, message: buildSuccessMessage(message, { rewardChickenLegs, alreadySigned: true, signTime }), raw: data || text.slice(0, 500), details: { signTime, rewardChickenLegs, alreadySigned: true } };
     }
     if (response.status === 401 || response.status === 403) {

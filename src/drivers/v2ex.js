@@ -10,7 +10,7 @@
 
 import BaseDriver from "./base.js";
 import logger from "../utils/logger.js";
-import { launchBrowser, resolveChromiumExecutablePath } from "../utils/browser.js";
+import { launchBrowser, resolveChromiumExecutablePath, parseBrowserProxy } from "../utils/browser.js";
 import { wantsHttpMode, allowsHttpFallback, runSiteHttp } from "../utils/site-http.js";
 import { findV2EXDailyRedeemHref } from "./v2ex-utils.js";
 import { waitForV2EXPage } from "./v2ex-page.js";
@@ -231,10 +231,10 @@ export default class V2EXDriver extends BaseDriver {
     if (!cookie) return { success: false, message: "⚠️ Cookie 未配置，请点击「维护 Cookie」填写" };
 
     const origin = (base_url || "https://www.v2ex.com").replace(/\/$/, "");
-    const proxy = proxy_url ? { server: proxy_url } : undefined;
+    const proxy = proxy_url ? parseBrowserProxy(proxy_url) : undefined;
     const signTime = formatSignTime();
 
-    logger.info(`[V2EX] 步骤 1/5：启动 Playwright/CloakBrowser 浏览器${proxy_url ? `，代理: ${proxy_url}` : ""}`);
+    logger.info(`[V2EX] 步骤 1/5：启动 Playwright/CloakBrowser 浏览器${proxy_url ? "，已配置代理" : ""}`);
     const browser = await launchBrowser({
       chromium,
       siteConfig: this.siteConfig,
@@ -285,13 +285,19 @@ export default class V2EXDriver extends BaseDriver {
         return {
           success: false,
           message: pageFailure(pageState.state),
-          details: { signTime, pageTitle: title, pageState: pageState.state },
+          details: { signTime, pageTitle: title, pageState: pageState.state,
+            failureType: pageState.state === "unauthenticated" ? "auth_expired" : pageState.state === "challenge" ? "challenge" : "unconfirmed" },
           steps: [
             { label: "启动 Playwright/CloakBrowser 浏览器", ok: true },
             { label: "注入 Cookie 并准备浏览器上下文", ok: true },
             { label: "打开 V2EX 每日任务页面", ok: false, status: daily?.status() || null, detail: "未识别到登录状态" },
           ],
         };
+      }
+
+      if (this.siteConfig.verify_only === true) {
+        return { success: true, message: "V2EX 登录状态已确认（仅验证，未领取奖励）",
+          details: { authenticated: true, clickedSignIn: false, signTime, pageTitle: title } };
       }
 
       if (alreadyRedeemed(bodyText)) {

@@ -26,6 +26,13 @@ test("mobile account identity and tbs establish login without legacy tbs endpoin
   }
 });
 
+test("accepts the flattened mobile login payload returned by newer Tieba responses", async () => {
+  const d = driver({ no: 0, uid: 123, tbs: "test", like_forum: [{ forum_name: "扁平吧" }] });
+  const login = await d.validateLogin("test");
+  assert.equal(login.ok, true);
+  assert.deepEqual(login.forums, ["扁平吧"]);
+});
+
 test("uses authenticated mobile list, preserves Unicode, deduplicates forums", async () => {
   const d = driver({ no: 0, data: { like_forum: [{ forum_name: "测试吧" }, { forum_name: "开发 & 技术" }, { forum_name: "测试吧" }] } });
   assert.deepEqual(await d.getForumList("test"), ["测试吧", "开发 & 技术"]);
