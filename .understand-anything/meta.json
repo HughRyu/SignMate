@@ -1,7 +1,7 @@
 {
   "projectName": "SignMate",
-  "gitCommitHash": "5a273c1f4030aa46f85442b94aa67d2888eee102",
-  "generatedAt": "2026-11-20T00:36:52.832Z",
+  "gitCommitHash": "fa2af57a83928f3cfba3ab4de63b011fe4674de0",
+  "generatedAt": "2026-12-02T00:00:00.000Z",
   "language": "zh",
   "autoUpdate": false,
   "sharedArtifacts": [
@@ -16,6 +16,6 @@
     "tmp/",
     "fingerprints.json"
   ],
-  "targetRelease": "v0.1.42",
+  "targetRelease": "v0.1.43",
   "sourceState": "release working tree"
 }

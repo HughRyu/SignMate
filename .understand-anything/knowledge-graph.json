@@ -3,15 +3,15 @@
   "project": {
     "name": "SignMate",
     "packageName": "signmate",
-    "version": "0.1.42",
+    "version": "0.1.43",
     "root": ".",
     "description": "SignMate 签伴 - 多站点签到与保活管理",
     "language": "zh"
   },
   "summary": {
     "title": "SignMate 项目知识图",
-    "description": "中文架构图；包含持久化故障保护、凭据暂停、三日离线禁用、统一卡片状态、烧饼真实签到、Piggo Cookie-only 新版验证及威锋只读登录态检查。",
-    "totalFiles": 108
+  "description": "中文架构图；包含持久化故障保护、凭据暂停、三日离线禁用、统一卡片状态、烧饼真实签到、NodeLoc API 签到与只读验证、CookieCloud 作用域冲突保护及威锋只读登录态检查。",
+  "totalFiles": 111
   },
   "nodes": [
     {
@@ -580,7 +580,7 @@
       "type": "file",
       "label": "nodeloc.js",
       "title": "src/drivers/nodeloc.js",
-      "description": "项目站点驱动",
+    "description": "NodeLoc 驱动；通过独立 API 适配器查询签到状态、单次提交并复查结果，提供只读登录验证。",
       "path": "src/drivers/nodeloc.js",
       "layer": "drivers",
       "tags": [
@@ -784,7 +784,7 @@
       "type": "file",
       "label": "server.js",
       "title": "src/server.js",
-      "description": "项目核心组件；全站卡片展示项校验、四项限制及持久化偏好接口。",
+    "description": "项目核心组件；处理 CookieCloud 预览、作用域筛选、冲突保护与凭据同步，并提供卡片展示偏好接口。",
       "path": "src/server.js",
       "layer": "core",
       "tags": [
@@ -959,6 +959,45 @@
         "源码"
       ]
     },
+  {
+    "id": "file:src/drivers/nodeloc-api.js",
+    "type": "file",
+    "label": "nodeloc-api.js",
+    "title": "src/drivers/nodeloc-api.js",
+    "description": "NodeLoc 当前签到 API 适配；执行只读状态查询、单次幂等签到提交及结果复查。",
+    "path": "src/drivers/nodeloc-api.js",
+    "layer": "drivers",
+    "tags": [
+      "源码",
+      "API"
+    ]
+  },
+  {
+    "id": "file:src/utils/cookiecloud-cookies.js",
+    "type": "file",
+    "label": "cookiecloud-cookies.js",
+    "title": "src/utils/cookiecloud-cookies.js",
+    "description": "按 Cookie 域名、路径、安全标记和有效期选择适配记录，并拒绝同作用域冲突。",
+    "path": "src/utils/cookiecloud-cookies.js",
+    "layer": "core",
+    "tags": [
+      "源码",
+      "凭据"
+    ]
+  },
+  {
+    "id": "file:src/utils/kafan-result.js",
+    "type": "file",
+    "label": "kafan-result.js",
+    "title": "src/utils/kafan-result.js",
+    "description": "卡饭签到结果判定；只依据明确响应或确认的签到计数变化报告成功。",
+    "path": "src/utils/kafan-result.js",
+    "layer": "core",
+    "tags": [
+      "源码",
+      "验证"
+    ]
+  },
     {
       "id": "file:src/web/app.js",
       "type": "file",
@@ -2593,6 +2632,24 @@
       "target": "file:src/utils/session-verification.js",
       "type": "imports",
       "label": "导入"
+  },
+  {
+    "source": "file:src/server.js",
+    "target": "file:src/utils/cookiecloud-cookies.js",
+    "type": "imports",
+    "label": "导入"
+  },
+  {
+    "source": "file:src/drivers/nodeloc.js",
+    "target": "file:src/drivers/nodeloc-api.js",
+    "type": "imports",
+    "label": "导入"
+  },
+  {
+    "source": "file:src/drivers/kafan.js",
+    "target": "file:src/utils/kafan-result.js",
+    "type": "imports",
+    "label": "导入"
     }
   ]
 }

@@ -1,6 +1,6 @@
 {
   "name": "signmate",
-  "version": "0.1.42",
+  "version": "0.1.43",
   "private": true,
   "description": "SignMate 签伴 - 多站点签到与保活管理",
   "type": "module",
@@ -32,10 +32,15 @@
     "parse5": "^8.0.1",
     "playwright-core": "1.57.0",
     "sharp": "^0.35.5",
-    "tar": "^7.5.22",
+    "tar": "^8.0.5",
     "tesseract.js": "^6.0.0",
     "undici": "8.12.3",
     "yaml": "^2.7.0"
+  },
+  "overrides": {
+    "cloakbrowser": {
+      "tar": "$tar"
+    }
   },
   "displayName": "SignMate",
   "productName": "SignMate 签伴"
