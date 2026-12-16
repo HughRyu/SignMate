@@ -229,3 +229,160 @@ test("visit mode never requests sign-in or CAPTCHA endpoints", async () => {
     await new Promise(resolve => mock.server.close(resolve));
   }
 });
+
+const PTTIME_HOME = `<!doctype html><html><head><title>PTTime</title></head><body>
+  欢迎回来, HughRyu 魔力值: 100.5 邀请: 0 分享率: 1.25
+</body></html>`;
+
+test("PTTime HTTP sign-in recognizes an explicit already-signed page", async () => {
+  let attendanceRequests = 0;
+  const mock = await listen((req, res) => {
+    const path = new URL(req.url, "http://mock").pathname;
+    if (path === "/attendance.php") {
+      attendanceRequests++;
+      res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
+      res.end("拒绝访问：已签到，无需再签");
+      return;
+    }
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end(PTTIME_HOME);
+  });
+  try {
+    const result = await runNexusApi({
+      key: "pttime-org",
+      driver: "nexusphp",
+      kind: "signin",
+      signin_mode: "api",
+      base_url: mock.url,
+      timeout: 5000,
+    }, { "pttime-org": { cookie: "fixture=only" } });
+    assert.equal(result.handled, true);
+    assert.equal(result.result.success, true);
+    assert.equal(result.result.details.alreadySigned, true);
+    assert.equal(result.result.details.clickedSignIn, false);
+    assert.equal(result.result.details.checkinAction, "api_already_signed");
+    assert.equal(attendanceRequests, 1);
+  } finally {
+    await new Promise(resolve => mock.server.close(resolve));
+  }
+});
+
+test("PTTime HTTP sign-in submits and confirms by revisiting the attendance page", async () => {
+  let attendanceRequests = 0;
+  const mock = await listen((req, res) => {
+    const path = new URL(req.url, "http://mock").pathname;
+    if (path === "/attendance.php") {
+      attendanceRequests++;
+      res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
+      res.end(attendanceRequests === 1 ? "正在处理签到" : "拒绝访问：已签到，无需再签");
+      return;
+    }
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end(PTTIME_HOME);
+  });
+  try {
+    const result = await runNexusApi({
+      key: "pttime-org",
+      driver: "nexusphp",
+      kind: "signin",
+      signin_mode: "api",
+      base_url: mock.url,
+      timeout: 5000,
+    }, { "pttime-org": { cookie: "fixture=only" } });
+    assert.equal(result.result.success, true);
+    assert.equal(result.result.details.alreadySigned, false);
+    assert.equal(result.result.details.clickedSignIn, true);
+    assert.equal(result.result.details.checkinAction, "api_signed");
+    assert.match(result.result.message, /签到成功/);
+    assert.equal(attendanceRequests, 2);
+  } finally {
+    await new Promise(resolve => mock.server.close(resolve));
+  }
+});
+
+test("PTTime HTTP sign-in never reports an unconfirmed HTTP 200 as success", async () => {
+  let attendanceRequests = 0;
+  const mock = await listen((req, res) => {
+    if (new URL(req.url, "http://mock").pathname === "/attendance.php") {
+      attendanceRequests++;
+      res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
+      res.end("请稍后再试");
+      return;
+    }
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end(PTTIME_HOME);
+  });
+  try {
+    const result = await runNexusApi({
+      key: "pttime-org",
+      driver: "nexusphp",
+      kind: "signin",
+      signin_mode: "api",
+      base_url: mock.url,
+      timeout: 5000,
+    }, { "pttime-org": { cookie: "fixture=only" } });
+    assert.equal(result.handled, true);
+    assert.equal(result.result.success, false);
+    assert.equal(result.result.details.alreadySigned, false);
+    assert.equal(result.result.details.checkinAction, "api_unconfirmed");
+    assert.match(result.result.message, /未确认/);
+    assert.equal(attendanceRequests, 2);
+  } finally {
+    await new Promise(resolve => mock.server.close(resolve));
+  }
+});
+
+test("PTTime HTTP sign-in accepts an explicit server success response without a second request", async () => {
+  let attendanceRequests = 0;
+  const mock = await listen((req, res) => {
+    if (new URL(req.url, "http://mock").pathname === "/attendance.php") {
+      attendanceRequests++;
+      res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
+      res.end("签到成功，已获得奖励");
+      return;
+    }
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end(PTTIME_HOME);
+  });
+  try {
+    const result = await runNexusApi({
+      key: "pttime-org",
+      driver: "nexusphp",
+      kind: "signin",
+      signin_mode: "api",
+      base_url: mock.url,
+      timeout: 5000,
+    }, { "pttime-org": { cookie: "fixture=only" } });
+    assert.equal(result.result.success, true);
+    assert.equal(result.result.details.checkinAction, "api_signed");
+    assert.equal(attendanceRequests, 1);
+  } finally {
+    await new Promise(resolve => mock.server.close(resolve));
+  }
+});
+
+test("PTTime HTTP sign-in does not trust signed wording on an HTTP error page", async () => {
+  const mock = await listen((req, res) => {
+    if (new URL(req.url, "http://mock").pathname === "/attendance.php") {
+      res.writeHead(500, { "content-type": "text/plain; charset=utf-8" });
+      res.end("已签到，无需再签");
+      return;
+    }
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end(PTTIME_HOME);
+  });
+  try {
+    const result = await runNexusApi({
+      key: "pttime-org",
+      driver: "nexusphp",
+      kind: "signin",
+      signin_mode: "api",
+      base_url: mock.url,
+      timeout: 5000,
+    }, { "pttime-org": { cookie: "fixture=only" } });
+    assert.equal(result.result.success, false);
+    assert.equal(result.result.details.checkinAction, "api_unconfirmed");
+  } finally {
+    await new Promise(resolve => mock.server.close(resolve));
+  }
+});

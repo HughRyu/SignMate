@@ -499,6 +499,132 @@ export async function runNexusApi(siteConfig = {}, secrets = {}, driverName = "N
     };
   }
 
+  if (siteKey === "pttime-org" && siteConfig.verify_only !== true) {
+    const readAttendance = async () => {
+      const response = await session.get("/attendance.php");
+      const html = await readText(response);
+      const text = htmlToText(html);
+      const alreadySigned = /已[签簽]到|无需再[签簽]|無需再[簽签]|今天已经[签簽]到|今日已经[签簽]到|今天已[签簽]到|今日已[签簽]到/.test(text);
+      const explicitSuccess = /(?:签到成功|成功签到|已成功签到|签到完成)(?:[，,。！!\s]|$)/.test(text);
+      const challenge = /Just a moment|Attention Required|安全验证|人机验证|验证码|Turnstile|Cloudflare/i.test(`${pageTitleFromHtml(html)} ${text}`)
+        && !alreadySigned && !explicitSuccess;
+      return { response, html, text, alreadySigned, explicitSuccess, challenge };
+    };
+
+    let first;
+    try {
+      first = await readAttendance();
+      steps.push({
+        label: "HTTP 提交每日签到", ok: first.response.ok, status: first.response.status,
+        detail: first.alreadySigned ? "签到页显示今日已签到" : first.explicitSuccess ? "签到页明确返回签到成功" : "已访问 /attendance.php",
+      });
+    } catch (err) {
+      const detail = `访问 /attendance.php 失败：${String(err?.message || err).slice(0, 100)}`;
+      steps.push({ label: "HTTP 提交每日签到", ok: false, detail });
+      return {
+        handled: true,
+        result: {
+          success: false,
+          message: `PTTime 签到状态未确认：${detail}；检查时间：${signTime}`,
+          details: { ...stats, signTime, pageTitle: title, status: homeResp.status, clickedSignIn: false, alreadySigned: false, verificationBlocked: false, checkinAction: "api_failed" },
+          steps,
+        },
+      };
+    }
+    if (!first.response.ok) {
+      const detail = `HTTP ${first.response.status}`;
+      steps.push({ label: "确认签到状态", ok: false, detail });
+      return {
+        handled: true,
+        result: {
+          success: false,
+          message: `PTTime 签到状态未确认（${detail}）；检查时间：${signTime}`,
+          details: { ...stats, signTime, pageTitle: title, status: homeResp.status, clickedSignIn: true, alreadySigned: false, verificationBlocked: false, checkinAction: "api_unconfirmed" },
+          steps,
+        },
+      };
+    }
+    if (first.challenge) {
+      steps.push({ label: "HTTP 检测签到验证", ok: false, detail: "PTTime 签到页要求安全验证，未确认签到状态" });
+      return {
+        handled: true,
+        result: {
+          success: false,
+          message: `PTTime 签到遇到安全验证，未报告成功；检查时间：${signTime}`,
+          details: { ...stats, signTime, pageTitle: title, status: homeResp.status, clickedSignIn: false, alreadySigned: false, verificationBlocked: true, checkinAction: "api_challenge" },
+          steps,
+        },
+      };
+    }
+    if (first.alreadySigned) {
+      steps.push({ label: "确认签到状态", ok: true, detail: "签到页明确显示今日已签到" });
+      steps.push({ label: "读取 PT 账号信息", ok: !!stats.username || !!stats.bonus, detail: buildPtInfoDetail(stats) });
+      return {
+        handled: true,
+        result: {
+          success: loggedIn,
+          message: `今日已签到${stats.bonus ? `；魔力值 ${stats.bonus}` : ""}${stats.ratio ? `；分享率 ${stats.ratio}` : ""}；检查时间：${signTime}`,
+          details: { ...stats, signTime, pageTitle: title, status: homeResp.status, clickedSignIn: false, alreadySigned: true, verificationBlocked: false, checkinAction: "api_already_signed" },
+          steps,
+        },
+      };
+    }
+    if (first.explicitSuccess) {
+      steps.push({ label: "确认签到结果", ok: true, detail: "签到页明确返回签到成功" });
+      steps.push({ label: "读取 PT 账号信息", ok: !!stats.username || !!stats.bonus, detail: buildPtInfoDetail(stats) });
+      return {
+        handled: true,
+        result: {
+          success: loggedIn,
+          message: `签到成功${stats.bonus ? `；魔力值 ${stats.bonus}` : ""}${stats.ratio ? `；分享率 ${stats.ratio}` : ""}；检查时间：${signTime}`,
+          details: { ...stats, signTime, pageTitle: title, status: homeResp.status, clickedSignIn: true, alreadySigned: false, verificationBlocked: false, checkinAction: "api_signed" },
+          steps,
+        },
+      };
+    }
+    let second;
+    try {
+      second = await readAttendance();
+      steps.push({
+        label: "HTTP 复查签到状态", ok: second.response.ok && second.alreadySigned, status: second.response.status,
+        detail: second.alreadySigned ? "再次访问签到页后确认今日已签到" : "再次访问后仍未读取到今日已签到状态",
+      });
+    } catch (err) {
+      const detail = `复查 /attendance.php 失败：${String(err?.message || err).slice(0, 100)}`;
+      steps.push({ label: "HTTP 复查签到状态", ok: false, detail });
+      return {
+        handled: true,
+        result: {
+          success: false,
+          message: `PTTime 签到状态未确认：${detail}；检查时间：${signTime}`,
+          details: { ...stats, signTime, pageTitle: title, status: homeResp.status, clickedSignIn: true, alreadySigned: false, verificationBlocked: false, checkinAction: "api_unconfirmed" },
+          steps,
+        },
+      };
+    }
+    if (second.response.ok && second.alreadySigned) {
+      steps.push({ label: "读取 PT 账号信息", ok: !!stats.username || !!stats.bonus, detail: buildPtInfoDetail(stats) });
+      return {
+        handled: true,
+        result: {
+          success: loggedIn,
+          message: `签到成功${stats.bonus ? `；魔力值 ${stats.bonus}` : ""}${stats.ratio ? `；分享率 ${stats.ratio}` : ""}；检查时间：${signTime}`,
+          details: { ...stats, signTime, pageTitle: title, status: homeResp.status, clickedSignIn: true, alreadySigned: false, verificationBlocked: false, checkinAction: "api_signed" },
+          steps,
+        },
+      };
+    }
+    return {
+      handled: true,
+      result: {
+        success: false,
+        message: `PTTime 签到状态未确认：签到页未显示今日已签到；检查时间：${signTime}`,
+        details: { ...stats, signTime, pageTitle: title, status: homeResp.status, clickedSignIn: true, alreadySigned: false, verificationBlocked: second.challenge, checkinAction: "api_unconfirmed" },
+        steps,
+      },
+    };
+  }
+
   const already = siteKey === "hdsky-me"
     ? isHdskySignedInHtml(homeHtml)
     : (siteKey === "open-cd" ? isOpenCdSignedInHtml(homeHtml) : /已签到|Showed\s*Up|今日已[签簽]到|已经[签簽]到|这是您的第\s*\d+\s*次[签簽]到/i.test(allStatusText));

@@ -5,7 +5,7 @@ export const BUILTIN_SITES = {
   "linux-sb": {
     "enabled": true, "driver": "forum-visit", "schedule": "auto",
     "note": "LINUX SB", "base_url": "https://linux.sb/",
-    "kind": "visit", "enforced_kind": "visit", "signin_mode": "api",
+    "kind": "signin", "signin_mode": "api",
     "category": "forum", "proxy": "auto", "notify": true,
     "retry": 1, "retry_delay_ms": 10000, "timeout": 30000
   },
@@ -393,10 +393,10 @@ export const BUILTIN_SITES = {
     "timeout": 30000,
     "base_url": "https://www.pttime.org/",
     "category": "pt",
-    "kind": "visit",
+    "kind": "signin",
     "login_keyword": "PTTime",
     "proxy": "auto",
-    "signin_mode": "playwright"
+    "signin_mode": "api"
   },
   "pterclub-net": {
     "enabled": true,

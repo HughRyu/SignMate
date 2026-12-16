@@ -14,7 +14,7 @@ test("SB checkin state is scoped to account action area, not public board claims
   assert.equal(parseSbCheckin(form + '<div class="signin-hero-action">今日已签到</div>').signed, false);
   assert.deepEqual(parseSbCheckin('<div class="signin-stat"><span class="signin-stat-value">1,234</span><span class="signin-stat-label">累计签到</span></div>').stats, { totalDays: 1234 });
   assert.equal(sites['sb-sb'].kind, 'signin');
-  assert.equal(sites['linux-sb'].kind, 'visit');
+  assert.equal(sites['linux-sb'].kind, 'signin');
   assert.equal(sites['piggo-me'].driver, 'piggo');
 });
 test("Piggo signature matches SPA ASCII signing key and canonical path", () => {

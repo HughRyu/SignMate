@@ -155,8 +155,8 @@ SignMate 内置以下站点 Driver / 站点模板。站点凭据请在 Web 面�
 | 卡饭论坛 | `kafan` | `kafan` | 签到 | API-first（浏览器兜底） |
 | 阡陌居 | `qianmoju` | `qianmoju` | 签到 | API-first（浏览器兜底） |
 | PCBeta | `pcbeta` | `pcbeta` | 签到 | API |
-| LINUX SB | `linux-sb` | `forum-visit` | 保活 | HTTP 登录态验证 |
-| 烧饼论坛 | `sb-sb` | `forum-visit` | 保活 | HTTP 登录态验证 |
+| LINUX SB | `linux-sb` | `forum-visit` | 签到 | HTTP 每日签到页 |
+| 烧饼论坛 | `sb-sb` | `sb-signin` | 签到 | API-first（浏览器兜底） |
 | 百度贴吧 | `baidu-tieba` | `tieba` | 签到 | API |
 
 ### PT / NexusPHP
@@ -174,11 +174,11 @@ SignMate 内置以下站点 Driver / 站点模板。站点凭据请在 Web 面�
 | HDDolby | `hddolby-com` | 签到 | API-first（浏览器兜底） |
 | HDFans | `hdfans-org` | 签到 | API-first（浏览器兜底） |
 | HDHome | `hdhome-org` | 签到 | API-first（浏览器兜底） |
-| HDSky | `hdsky-me` | 保活 | API-first（浏览器兜底） |
-| OpenCD | `open-cd` | 保活 | API-first（浏览器兜底） |
+| HDSky | `hdsky-me` | 签到 | HTTP（共享 GD Giant 图片验证码） |
+| OpenCD | `open-cd` | 签到 | HTTP（共享 GD Giant 图片验证码） |
 | OurBits | `ourbits-club` | 保活 | API-first（浏览器兜底） |
 | Piggo | `piggo-me` | 保活 | API-first（浏览器兜底） |
-| PTTime | `pttime-org` | 保活 | API-first（浏览器兜底） |
+| PTTime | `pttime-org` | 签到 | HTTP（签到页二次确认） |
 | PterClub | `pterclub-net` | 签到 | API-first（浏览器兜底） |
 
 ## 添加新论坛
@@ -248,9 +248,9 @@ docker compose up -d --build
 docker compose exec signmate node src/index.js
 ```
 
-### LINUX SB / 烧饼论坛保活
+### LINUX SB / 烧饼论坛签到
 
-添加 `linux-sb`、`sb-sb` 后，分别维护对应域名的登录 Cookie，再启用调度。仅访问页面并确认登录态，不执行签到、发帖或回帖。公开页面、登录页、无法确认登录态和安全验证页均不会报告保活成功；安全验证需在相同代理出口人工处理。
+添加 `linux-sb`、`sb-sb` 后，分别维护对应域名的登录 Cookie，再启用调度。LINUX SB 在首页确认登录态后访问每日签到页，由站点自动完成签到；只有页面明确显示今日已完成才报告成功，并记录连续与累计签到天数。烧饼论坛使用其真实签到流程。两个驱动都不执行发帖或回帖；公开页面、登录页、无法确认登录态、没有完成证据的页面和安全验证页均不会报告签到成功；安全验证需在相同代理出口人工处理。
 
 若 LINUX SB 或烧饼论坛直连失败，或返回的不是正常论坛首页，请在站点设置中启用可用代理后重试。CookieCloud 同步成功不代表直连网络可用。
 
