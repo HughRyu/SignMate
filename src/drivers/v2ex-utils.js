@@ -39,7 +39,7 @@ export function isV2EXDailyRedeemHref(href = "", origin = "https://www.v2ex.com"
 export function findV2EXDailyRedeemHref(values = [], origin = "https://www.v2ex.com") {
   for (const value of values) {
     const candidate = redeemCandidate(value);
-    if (isV2EXDailyRedeemHref(candidate, origin)) return candidate;
+    if (isV2EXDailyRedeemHref(candidate, origin)) return new URL(candidate, origin).toString();
   }
   return "";
 }

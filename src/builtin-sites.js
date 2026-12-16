@@ -133,7 +133,7 @@ export const BUILTIN_SITES = {
     "retry": 2,
     "retry_delay_ms": 10000,
     "timeout": 30000,
-    "base_url": "http://www.chiphell.com/forum.php",
+    "base_url": "https://www.chiphell.com/forum.php",
     "category": "forum",
     "kind": "visit",
     "proxy": "auto",

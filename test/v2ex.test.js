@@ -35,7 +35,7 @@ test("extracts redeem candidates without trusting promotional links", () => {
     <a href="https://ylscode.com/">领取</a>
     <button onclick="location.href='/mission/daily/redeem?once=real-token'">领取每日奖励</button>
   `);
-  assert.equal(findV2EXDailyRedeemHref(values), "/mission/daily/redeem?once=real-token");
+  assert.equal(findV2EXDailyRedeemHref(values), "https://www.v2ex.com/mission/daily/redeem?once=real-token");
 });
 
 test("does not infer success from generic page text or balance totals", () => {

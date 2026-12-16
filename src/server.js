@@ -7,6 +7,8 @@ import { createVerificationQueue, publicVerification } from "./utils/session-ver
 import { checkBrowserHealth } from "./utils/browser-health.js";
 import { statfsSync, accessSync, constants as fsConstants } from "node:fs";
 import { runtimeState } from "./utils/runtime-state.js";
+import { createLoginRateLimiter, parseCookieHeader, safeRedirectTarget } from "./utils/web-security.js";
+import { atomicWriteFileSync } from "./utils/atomic-file.js";
 // ============================================================
 // server — Express 管理面板服务器
 // 端口: 9999
@@ -35,7 +37,7 @@ const LEGACY_ENV_PATH = join(import.meta.dirname, "..", ".env");
 const SECRETS_PATH = join(CONFIG_DIR, "secrets.yaml");
 const NOTIFY_PATH = join(CONFIG_DIR, "notify.yaml");
 const SITES_PATH = join(CONFIG_DIR, "sites.yaml");
-const DATA_DIR = join(import.meta.dirname, "..", "data");
+const DATA_DIR = process.env.SIGNMATE_DATA_DIR || join(import.meta.dirname, "..", "data");
 const MAINTENANCE_STATE_PATH = join(DATA_DIR, "maintenance-state.json");
 const BRANDING_PATH = join(CONFIG_DIR, "branding.json");
 const DRIVERS_DIR = join(import.meta.dirname, "drivers");
@@ -68,8 +70,7 @@ function readJsonFileSafe(path, fallback = {}) {
 
 function writeJsonFileSafe(path, value) {
   try {
-    mkdirSync(DATA_DIR, { recursive: true });
-    writeFileSync(path, JSON.stringify(value, null, 2), "utf-8");
+    atomicWriteFileSync(path, JSON.stringify(value, null, 2));
   } catch (err) {
     logger.warn(`[状态] 写入 ${basename(path)} 失败: ${err.message}`);
   }
@@ -223,8 +224,7 @@ async function runWebDavAutoBackupOnce(reason = "auto") {
 // ---- Cookie / secrets helpers ----
 
 function writeSitesRaw(sitesRaw) {
-  mkdirSync(CONFIG_DIR, { recursive: true });
-  writeFileSync(SITES_PATH, stringify(sitesRaw), "utf-8");
+  atomicWriteFileSync(SITES_PATH, stringify(sitesRaw));
 }
 
 function stripUserCapabilityFields(sitesRaw = {}) {
@@ -416,7 +416,7 @@ function upsertEnvValues(values = {}) {
   for (const [key, value] of Object.entries(values)) {
     if (!seen.has(key)) next.push(`${key}=${value || ""}`);
   }
-  writeFileSync(ENV_PATH, next.join("\n"), "utf-8");
+  atomicWriteFileSync(ENV_PATH, next.join("\n"), { mode: 0o600 });
 }
 
 function readNotifyConfig() {
@@ -425,8 +425,7 @@ function readNotifyConfig() {
 }
 
 function writeNotifyConfig(config = {}) {
-  mkdirSync(CONFIG_DIR, { recursive: true });
-  writeFileSync(NOTIFY_PATH, stringify(config), "utf-8");
+  atomicWriteFileSync(NOTIFY_PATH, stringify(config), { mode: 0o600 });
 }
 
 function getTelegramProxyUrl(tg = {}) {
@@ -468,13 +467,7 @@ function isLoopbackAddress(ip = "") {
 }
 
 function parseCookies(req) {
-  const out = {};
-  String(req.headers.cookie || "").split(";").forEach(part => {
-    const idx = part.indexOf("=");
-    if (idx < 0) return;
-    out[decodeURIComponent(part.slice(0, idx).trim())] = decodeURIComponent(part.slice(idx + 1).trim());
-  });
-  return out;
+  return parseCookieHeader(req.headers.cookie);
 }
 
 function authSecret(settings = authSettings()) {
@@ -553,13 +546,14 @@ function requireAuth(req, res, next) {
   return res.redirect(`/login?next=${encodeURIComponent(req.originalUrl || "/")}`);
 }
 
-function loginPageHtml({ error = "", branding = readBranding() } = {}) {
+function loginPageHtml({ error = "", next = "/", branding = readBranding() } = {}) {
   const title = escapeHtml(String(branding.title || "SignMate"));
   const errorHtml = error ? `<div class="error">${escapeHtml(error)}</div>` : "";
+  const safeNext = escapeHtml(safeRedirectTarget(next));
   const logo = `<img src="/logo.jpg?v=20260702-logo-jpg" alt="SignMate Logo">`;
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · 登录</title><style>
     :root{color-scheme:light dark;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","Segoe UI",sans-serif}body{margin:0;min-height:100vh;background:radial-gradient(circle at top left,#dbeafe,transparent 32%),linear-gradient(135deg,#f8fafc,#e2e8f0);color:#0f172a;overflow:auto}.login-shell{min-height:100vh;box-sizing:border-box;display:flex;justify-content:center;align-items:flex-start;padding:96px 16px 32px}.login-card{width:min(420px,calc(100vw - 32px));padding:34px;border-radius:28px;background:rgba(255,255,255,.78);box-shadow:0 24px 80px rgba(15,23,42,.18);backdrop-filter:blur(24px);border:1px solid rgba(255,255,255,.72)}.brand{display:flex;flex-direction:column;align-items:center;text-align:center;gap:10px;margin-bottom:26px}.logo{width:52px;height:52px;border-radius:16px;background:#0071e3;color:#fff;display:grid;place-items:center;font-size:28px;font-weight:800;overflow:hidden}.logo img{width:100%;height:100%;display:block;object-fit:cover}.brand h1{font-size:28px;margin:0}.brand p{margin:3px 0 0;color:#64748b}.field{display:grid;gap:8px;margin:16px 0}.field label{font-size:13px;font-weight:700;color:#475569}.field input{height:46px;border-radius:14px;border:1px solid #cbd5e1;padding:0 14px;font-size:15px;background:#fff;color:#0f172a;outline:none}.field input:focus{border-color:#0071e3;box-shadow:0 0 0 4px rgba(0,113,227,.14)}button{width:100%;height:48px;border:0;border-radius:16px;background:#0071e3;color:#fff;font-weight:800;font-size:15px;cursor:pointer;margin-top:8px}.error{padding:10px 12px;border-radius:12px;background:#fee2e2;color:#991b1b;font-size:13px;margin-bottom:10px}.hint{font-size:12px;color:#64748b;margin-top:16px;text-align:center}@media (prefers-color-scheme:dark){body{background:radial-gradient(circle at top left,#1e3a8a,transparent 32%),linear-gradient(135deg,#020617,#0f172a);color:#e5e7eb}.login-card{background:rgba(15,23,42,.78);border-color:rgba(148,163,184,.22)}.brand p,.field label,.hint{color:#94a3b8}.field input{background:#020617;border-color:#334155;color:#e5e7eb}.error{background:#450a0a;color:#fecaca}}
-  </style></head><body><div class="login-shell"><main class="login-card"><div class="brand"><div class="logo">${logo}</div><div><h1>${title}</h1><p>登录自动签到中心</p></div></div>${errorHtml}<form method="post" action="/login"><input type="hidden" name="next" value="/"><div class="field"><label>管理员用户名</label><input name="username" autocomplete="username" required></div><div class="field"><label>密码</label><input name="password" type="password" autocomplete="current-password" required></div><button type="submit">登录</button></form><div class="hint">SignMate · Self-hosted dashboard</div></main></div></body></html>`;
+  </style></head><body><div class="login-shell"><main class="login-card"><div class="brand"><div class="logo">${logo}</div><div><h1>${title}</h1><p>登录自动签到中心</p></div></div>${errorHtml}<form method="post" action="/login"><input type="hidden" name="next" value="${safeNext}"><div class="field"><label>管理员用户名</label><input name="username" autocomplete="username" required></div><div class="field"><label>密码</label><input name="password" type="password" autocomplete="current-password" required></div><button type="submit">登录</button></form><div class="hint">SignMate · Self-hosted dashboard</div></main></div></body></html>`;
 }
 
 function readBranding() {
@@ -568,8 +562,7 @@ function readBranding() {
 }
 
 function writeBranding(value = {}) {
-  mkdirSync(CONFIG_DIR, { recursive: true });
-  writeFileSync(BRANDING_PATH, JSON.stringify({ title: String(value.title || "SignMate").trim() || "SignMate" }, null, 2), "utf-8");
+  atomicWriteFileSync(BRANDING_PATH, JSON.stringify({ title: String(value.title || "SignMate").trim() || "SignMate" }, null, 2));
 }
 
 function eventsFromConfig(channel = {}) {
@@ -658,9 +651,8 @@ function readSecrets() {
 }
 
 function writeSecrets(secrets) {
-  mkdirSync(CONFIG_DIR, { recursive: true });
   const header = `# ============================================================\n# signmate — Web 管理面板维护的凭据配置\n# ⚠️ 敏感信息：不要提交到公开仓库\n# ============================================================\n\n`;
-  writeFileSync(SECRETS_PATH, header + stringify(secrets), "utf-8");
+  atomicWriteFileSync(SECRETS_PATH, header + stringify(secrets), { mode: 0o600 });
 }
 
 function maskSecret(value = "") {
@@ -1033,18 +1025,18 @@ async function getWebDavBackup({ url, username, password, name }) {
 function restoreBackupPayload(backup) {
   const files = backup?.files || {};
   const changed = [];
-  const writeIfPresent = (key, path) => {
+  const writeIfPresent = (key, path, options = {}) => {
     if (typeof files[key] !== "string") return false;
-    writeFileSync(path, files[key], "utf-8");
+    atomicWriteFileSync(path, files[key], options);
     changed.push(key);
     return true;
   };
   mkdirSync(CONFIG_DIR, { recursive: true });
   writeIfPresent("config/site-overrides.yaml", SITES_PATH) || writeIfPresent("config/sites.yaml", SITES_PATH);
-  writeIfPresent("config/secrets.yaml", SECRETS_PATH);
-  writeIfPresent("config/notify.yaml", NOTIFY_PATH);
+  writeIfPresent("config/secrets.yaml", SECRETS_PATH, { mode: 0o600 });
+  writeIfPresent("config/notify.yaml", NOTIFY_PATH, { mode: 0o600 });
   if (typeof files["config/settings.env"] === "string" || typeof files["config/.env"] === "string" || typeof files[".env"] === "string") {
-    writeFileSync(ENV_PATH, String(files["config/settings.env"] ?? files["config/.env"] ?? files[".env"] ?? ""), "utf-8");
+    atomicWriteFileSync(ENV_PATH, String(files["config/settings.env"] ?? files["config/.env"] ?? files[".env"] ?? ""), { mode: 0o600 });
     changed.push("config/settings.env");
   }
   if (typeof files["config/cookiecloud-settings.json"] === "string") {
@@ -1069,6 +1061,27 @@ async function backupWebDavFromSavedConfig({ source = "auto" } = {}) {
 // ---- 日志内存缓存 ----
 const logBuffer = [];
 const MAX_LOG_LINES = 500;
+const loginRateLimiter = createLoginRateLimiter();
+
+function loginClientKey(req) {
+  return String(req.ip || req.socket?.remoteAddress || "unknown");
+}
+
+function useSecureCookie(req) {
+  const configured = String(process.env.SIGNMATE_COOKIE_SECURE || "").trim().toLowerCase();
+  if (["1", "true", "yes", "on"].includes(configured)) return true;
+  if (["0", "false", "no", "off"].includes(configured)) return false;
+  return req.secure === true || req.socket?.encrypted === true;
+}
+
+function rejectRateLimitedLogin(req, res, retryAfterSeconds, next) {
+  res.set("Retry-After", String(retryAfterSeconds));
+  return res.status(429).send(loginPageHtml({
+    error: `登录失败次数过多，请在 ${retryAfterSeconds} 秒后重试`,
+    next,
+    branding: readBranding(),
+  }));
+}
 
 /** 拦截 console.log 捕获日志到内存 */
 function installLogCapture() {
@@ -1113,20 +1126,30 @@ export async function startServer() {
   });
 
   app.get("/login", (req, res) => {
-    if (isAuthenticated(req)) return res.redirect(String(req.query.next || "/"));
-    res.send(loginPageHtml({ branding: readBranding() }));
+    const next = safeRedirectTarget(String(req.query.next || "/"));
+    if (isAuthenticated(req)) return res.redirect(next);
+    res.send(loginPageHtml({ next, branding: readBranding() }));
   });
   app.post("/login", (req, res) => {
     const settings = authSettings();
     const username = String(req.body?.username || "");
     const password = String(req.body?.password || "");
-    if (!settings.passwordSet) return res.status(401).send(loginPageHtml({ error: "管理员密码尚未配置", branding: readBranding() }));
-    if (safeEqualString(username, settings.username) && safeEqualString(password, settings.password)) {
+    const next = safeRedirectTarget(String(req.body?.next || req.query.next || "/"));
+    const clientKey = loginClientKey(req);
+    const rate = loginRateLimiter.check(clientKey);
+    if (!rate.allowed) return rejectRateLimitedLogin(req, res, rate.retryAfterSeconds, next);
+    if (!settings.passwordSet) return res.status(401).send(loginPageHtml({ error: "管理员密码尚未配置", next, branding: readBranding() }));
+    const usernameMatches = safeEqualString(username, settings.username);
+    const passwordMatches = safeEqualString(password, settings.password);
+    if (usernameMatches && passwordMatches) {
+      loginRateLimiter.reset(clientKey);
       const token = signSession({ user: settings.username, exp: Date.now() + 7 * 24 * 60 * 60 * 1000 }, settings);
-      res.cookie("signmate_session", token, { httpOnly: true, sameSite: "lax", path: "/", maxAge: 7 * 24 * 60 * 60 * 1000 });
-      return res.redirect(String(req.body?.next || req.query.next || "/"));
+      res.cookie("signmate_session", token, { httpOnly: true, sameSite: "lax", secure: useSecureCookie(req), path: "/", maxAge: 7 * 24 * 60 * 60 * 1000 });
+      return res.redirect(next);
     }
-    return res.status(401).send(loginPageHtml({ error: "用户名或密码不正确", branding: readBranding() }));
+    const failure = loginRateLimiter.recordFailure(clientKey);
+    if (!failure.allowed) return rejectRateLimitedLogin(req, res, failure.retryAfterSeconds, next);
+    return res.status(401).send(loginPageHtml({ error: "用户名或密码不正确", next, branding: readBranding() }));
   });
   app.post("/logout", (_req, res) => {
     res.clearCookie("signmate_session", { path: "/" });
@@ -1824,8 +1847,8 @@ export async function startServer() {
       const writeIfPresent = (rel, abs) => {
         if (!Object.prototype.hasOwnProperty.call(files, rel)) return false;
         if (existsSync(abs)) writeFileSync(join(backupDir, rel.replace(/[\/]/g, "__")), readFileSync(abs, "utf-8"), "utf-8");
-        mkdirSync(rel.startsWith("config/") ? CONFIG_DIR : join(import.meta.dirname, ".."), { recursive: true });
-        writeFileSync(abs, String(files[rel] || ""), "utf-8");
+        const sensitive = /(?:secrets|notify)\.yaml$|settings\.env$|(?:^|\/)\.env$/.test(rel);
+        atomicWriteFileSync(abs, String(files[rel] || ""), sensitive ? { mode: 0o600 } : {});
         return true;
       };
       const parseSettings = (rel) => {
@@ -1839,7 +1862,7 @@ export async function startServer() {
       if (writeIfPresent("config/notify.yaml", NOTIFY_PATH)) changed.push("config/notify.yaml");
       if (Object.prototype.hasOwnProperty.call(files, "config/settings.env") || Object.prototype.hasOwnProperty.call(files, "config/.env") || Object.prototype.hasOwnProperty.call(files, ".env")) {
         if (existsSync(ENV_PATH)) writeFileSync(join(backupDir, "config__settings.env"), readFileSync(ENV_PATH, "utf-8"), "utf-8");
-        writeFileSync(ENV_PATH, String(files["config/settings.env"] ?? files["config/.env"] ?? files[".env"] ?? ""), "utf-8");
+        atomicWriteFileSync(ENV_PATH, String(files["config/settings.env"] ?? files["config/.env"] ?? files[".env"] ?? ""), { mode: 0o600 });
         changed.push("config/settings.env");
       }
       const cookieCloudSettings = parseSettings("config/cookiecloud-settings.json");

@@ -3,18 +3,22 @@
 // 文件存储于 data/history.json
 // ============================================================
 
-import { readFile, writeFile, mkdir } from "node:fs/promises";
+import { readFile, mkdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import logger from "./utils/logger.js";
+import { atomicWriteFile } from "./utils/atomic-file.js";
 
-const STORE_PATH = join(import.meta.dirname, "..", "data", "history.json");
-const DATA_DIR = join(import.meta.dirname, "..", "data");
+const DATA_DIR = process.env.SIGNMATE_DATA_DIR || join(import.meta.dirname, "..", "data");
+const STORE_PATH = join(DATA_DIR, "history.json");
 const MAX_ENTRIES = 500;
 
 // 内存缓存
 let cache = [];
 let loaded = false;
+let loadPromise = null;
+let loadError = null;
+let mutationQueue = Promise.resolve();
 
 function dayKey(value = Date.now()) {
   const d = value instanceof Date ? value : new Date(value || Date.now());
@@ -67,62 +71,87 @@ function mergePreferredSigninEntry(preferred = {}, latest = {}) {
 /** 读取历史记录 */
 async function load() {
   if (loaded) return cache;
-  try {
-    if (!existsSync(STORE_PATH)) {
-      await mkdir(DATA_DIR, { recursive: true });
-      await writeFile(STORE_PATH, "[]", "utf-8");
-      cache = [];
+  if (loadPromise) return loadPromise;
+  loadPromise = (async () => {
+    try {
+      if (!existsSync(STORE_PATH)) {
+        await mkdir(DATA_DIR, { recursive: true });
+        await atomicWriteFile(STORE_PATH, "[]");
+        cache = [];
+      } else {
+        const parsed = JSON.parse(await readFile(STORE_PATH, "utf-8"));
+        if (!Array.isArray(parsed)) throw new Error("历史记录格式不是数组");
+        cache = parsed;
+      }
       loaded = true;
-      return cache;
+      loadError = null;
+    } catch (err) {
+      logger.warn(`[Store] 加载历史失败，已拒绝覆盖原文件: ${err.message}`);
+      cache = [];
+      loaded = false;
+      loadError = err;
+    } finally {
+      loadPromise = null;
     }
-    const raw = await readFile(STORE_PATH, "utf-8");
-    cache = JSON.parse(raw) || [];
-    loaded = true;
+    return cache;
+  })();
+  return loadPromise;
+}
+
+function enqueueMutation(task) {
+  const operation = mutationQueue.then(task, task);
+  mutationQueue = operation.catch(() => {});
+  return operation;
+}
+
+function assertHistoryWritable() {
+  if (!loadError) return;
+  throw new Error(`历史记录文件无法安全写入：${loadError.message}`);
+}
+
+function writeHistory(entries) {
+  return atomicWriteFile(STORE_PATH, JSON.stringify(entries, null, 2));
+}
+
+async function persistOrWarn(entries) {
+  try {
+    await writeHistory(entries);
+    return true;
   } catch (err) {
-    logger.warn(`[Store] 加载历史失败: ${err.message}`);
-    cache = [];
-    loaded = true;
+    logger.warn(`[Store] 写入失败: ${err.message}`);
+    return false;
   }
-  return cache;
 }
 
 /** 写入一条签到记录 */
 export async function addEntry(siteName, result) {
-  await load();
-  const details = result.details ? { ...result.details } : null;
-  const currentPoints = Number(String(details?.points ?? "").replace(/,/g, ""));
-  if (details && Number.isFinite(currentPoints)) {
-    const previous = cache.find(e => e.site === siteName && e.details?.points !== undefined);
-    const previousPoints = Number(String(previous?.details?.points ?? "").replace(/,/g, ""));
-    if (Number.isFinite(previousPoints) && currentPoints >= previousPoints) details.pointsGain = currentPoints - previousPoints;
-  }
-  const entry = {
-    site: siteName,
-    siteKey: result.siteKey || result.key || null,
-    kind: result.kind || details?.kind || "signin",
-    category: result.category || details?.category || null,
-    success: result.success,
-    message: result.message,
-    details,
-    steps: Array.isArray(result.steps) ? result.steps : [],
-    formatted: result.formatted || "",
-    timestamp: new Date().toISOString(),
-    time: Date.now(),
-  };
-  cache.unshift(entry);
-
-  // 裁剪旧记录
-  if (cache.length > MAX_ENTRIES) {
-    cache.length = MAX_ENTRIES;
-  }
-
-  try {
-    await writeFile(STORE_PATH, JSON.stringify(cache, null, 2), "utf-8");
-  } catch (err) {
-    logger.warn(`[Store] 写入失败: ${err.message}`);
-  }
-
-  return entry;
+  return enqueueMutation(async () => {
+    await load();
+    assertHistoryWritable();
+    const details = result.details ? { ...result.details } : null;
+    const currentPoints = Number(String(details?.points ?? "").replace(/,/g, ""));
+    if (details && Number.isFinite(currentPoints)) {
+      const previous = cache.find(e => e.site === siteName && e.details?.points !== undefined);
+      const previousPoints = Number(String(previous?.details?.points ?? "").replace(/,/g, ""));
+      if (Number.isFinite(previousPoints) && currentPoints >= previousPoints) details.pointsGain = currentPoints - previousPoints;
+    }
+    const entry = {
+      site: siteName,
+      siteKey: result.siteKey || result.key || null,
+      kind: result.kind || details?.kind || "signin",
+      category: result.category || details?.category || null,
+      success: result.success,
+      message: result.message,
+      details,
+      steps: Array.isArray(result.steps) ? result.steps : [],
+      formatted: result.formatted || "",
+      timestamp: new Date().toISOString(),
+      time: Date.now(),
+    };
+    const nextCache = [entry, ...cache].slice(0, MAX_ENTRIES);
+    if (await persistOrWarn(nextCache)) cache = nextCache;
+    return entry;
+  });
 }
 
 /** 获取签到历史 */
@@ -175,14 +204,16 @@ export async function getSitesStatus() {
 
 /** 清空签到历史 */
 export async function clearHistory() {
-  await load();
-  cache = [];
-  try {
-    await mkdir(DATA_DIR, { recursive: true });
-    await writeFile(STORE_PATH, "[]", "utf-8");
-  } catch (err) {
-    logger.warn(`[Store] 清空历史失败: ${err.message}`);
-    throw err;
-  }
-  return true;
+  return enqueueMutation(async () => {
+    await load();
+    assertHistoryWritable();
+    try {
+      await writeHistory([]);
+      cache = [];
+    } catch (err) {
+      logger.warn(`[Store] 清空历史失败: ${err.message}`);
+      throw err;
+    }
+    return true;
+  });
 }

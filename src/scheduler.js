@@ -4,12 +4,14 @@
 // ============================================================
 
 import cron from "node-cron";
-import { readFileSync, existsSync, writeFileSync, mkdirSync } from "node:fs";
+import { readFileSync, existsSync } from "node:fs";
 import { parse } from "yaml";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import logger from "./utils/logger.js";
 import notifier from "./notify.js";
 import * as store from "./store.js";
+import { atomicWriteFileSync } from "./utils/atomic-file.js";
 
 /**
  * 注册所有定时签到任务
@@ -71,7 +73,7 @@ function effectiveScheduleMode(site = {}, defaultMode = "fixed") {
   return "fixed";
 }
 
-const DATA_DIR = new URL("../data", import.meta.url).pathname;
+const DATA_DIR = process.env.SIGNMATE_DATA_DIR || fileURLToPath(new URL("../data", import.meta.url));
 const RANDOM_STATE_PATH = join(DATA_DIR, "random-schedule-state.json");
 const runningBatchKinds = new Set();
 
@@ -110,8 +112,7 @@ function readRandomStateSafe() {
 
 function writeRandomStateSafe(state = {}) {
   try {
-    mkdirSync(DATA_DIR, { recursive: true });
-    writeFileSync(RANDOM_STATE_PATH, JSON.stringify(state, null, 2), "utf-8");
+    atomicWriteFileSync(RANDOM_STATE_PATH, JSON.stringify(state, null, 2));
   } catch (err) {
     logger.warn(`[随机调度] 写入状态失败: ${err.message}`);
   }
@@ -371,35 +372,65 @@ async function ensureRandomPlanAll({ state, batch, defaultBatchMode, enabledSite
   return plan;
 }
 
-async function checkDynamicBatchSchedule(enabledSites) {
-  const batch = loadBatchConfigSafe();
+export async function processDynamicBatchSchedule({
+  enabledSites,
+  batch,
+  state,
+  now,
+  runBatchJobFn = runBatchJob,
+  ensureRandomPlanFn = ensureRandomPlanAll,
+  persistState = writeRandomStateSafe,
+  readState = readRandomStateSafe,
+}) {
   const defaultBatchMode = batch.mode === "independent" ? "independent" : (batch.mode === "fixed" ? "fixed" : "random");
-  if (defaultBatchMode === "independent") return;
-  const now = localParts();
+  if (defaultBatchMode === "independent") return { fixedRan: false, randomRan: false };
   const nowMinute = now.hour * 60 + now.minute;
-  const state = readRandomStateSafe();
+  let fixedRan = false;
+  let randomRan = false;
 
   const fixedAll = eligibleAutoSitesAll(enabledSites, "fixed", defaultBatchMode);
   const fixedMinute = minuteOfDayFromTime(batch.signin_time || "09:00", "09:00");
   // 固定批量只有一个触发点：先签到站点，再紧接着执行保活站点。
   // 不再把保活拆成独立的半小时后批次，避免 UI 和实际语义割裂。
-  if (fixedAll.length && nowMinute === fixedMinute && state["all:fixed"]?.completedDate !== now.date) {
-    const ran = await runBatchJob("fixed", "批量签到/保活", defaultBatchMode);
+  const fixedState = state["all:fixed"] || {};
+  const fixedDue = nowMinute === fixedMinute || fixedState.pendingDate === now.date;
+  if (fixedAll.length && fixedDue && fixedState.completedDate !== now.date) {
+    const ran = await runBatchJobFn("fixed", "批量签到/保活", defaultBatchMode);
+    fixedRan = ran === true;
     if (ran) {
-      state["all:fixed"] = { date: now.date, completedDate: now.date, completedAt: new Date().toISOString(), dueTime: timeFromMinute(fixedMinute), mode: "fixed", kind: "all" };
-      writeRandomStateSafe(state);
+      state["all:fixed"] = { date: now.date, completedDate: now.date, completedAt: new Date().toISOString(), dueTime: timeFromMinute(fixedMinute), mode: "fixed", kind: "all", pendingDate: null };
+      persistState(state);
+    } else if (fixedState.pendingDate !== now.date) {
+      state["all:fixed"] = { date: now.date, pendingDate: now.date, dueTime: timeFromMinute(fixedMinute), mode: "fixed", kind: "all", conflictAt: new Date().toISOString() };
+      persistState(state);
     }
   }
 
   if (defaultBatchMode === "random" || eligibleAutoSitesAll(enabledSites, "random", defaultBatchMode).length) {
-    const plan = await ensureRandomPlanAll({ state, batch, defaultBatchMode, enabledSites, now });
+    const plan = await ensureRandomPlanFn({ state, batch, defaultBatchMode, enabledSites, now });
     if (plan && plan.completedDate !== now.date && plan.dueMinute !== null && nowMinute >= plan.dueMinute) {
-      await runBatchJob("random", "随机批量签到/保活", defaultBatchMode);
-      const latest = readRandomStateSafe();
-      latest.all = { ...(latest.all || plan), completedDate: now.date, completedAt: new Date().toISOString() };
-      writeRandomStateSafe(latest);
+      const ran = await runBatchJobFn("random", "随机批量签到/保活", defaultBatchMode);
+      randomRan = ran === true;
+      if (ran) {
+        const latest = readState();
+        latest.all = { ...(latest.all || plan), completedDate: now.date, completedAt: new Date().toISOString() };
+        persistState(latest);
+      }
     }
   }
+  return { fixedRan, randomRan };
+}
+
+async function checkDynamicBatchSchedule(enabledSites) {
+  const batch = loadBatchConfigSafe();
+  const defaultBatchMode = batch.mode === "independent" ? "independent" : (batch.mode === "fixed" ? "fixed" : "random");
+  if (defaultBatchMode === "independent") return;
+  await processDynamicBatchSchedule({
+    enabledSites,
+    batch,
+    state: readRandomStateSafe(),
+    now: localParts(),
+  });
 }
 
 export function startScheduler(enabledSites, secrets) {

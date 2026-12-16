@@ -65,6 +65,8 @@ test('browser challenge fallback redeems once through real HTTP flow',async()=>{
 test('normal browser redeems once without HTTP fallback',async()=>{
  const {driver,calls}=await setup({state:'authenticated',http:'browser-claim'});const result=await driver.signIn();
  assert.equal(result.success,true);assert.equal(result.details.checkinAction,'browser_signed');assert.equal(calls.claims,1);assert.equal(calls.http.length,0);
+ assert.ok(calls.browser.length > 1);
+ for (const url of calls.browser) assert.doesNotThrow(() => new URL(url));
 });
 test('HTTP-first failure then browser challenge does not retry HTTP',async()=>{
  const {driver,calls}=await setup({http:'challenge',config:{signin_mode:'api-first'}});const result=await driver.signIn();

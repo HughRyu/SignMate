@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 const dir = mkdtempSync(join(tmpdir(), "signmate-runner-"));
 process.env.SIGNMATE_DATA_DIR = dir;
-const { runSingle, registerDriver } = await import("../src/runner.js");
+const { runSingle, runAll, registerDriver } = await import("../src/runner.js");
 test("unknown drivers, offline exits and successful runs all retain operation metadata", async () => {
   try {
     registerDriver("fixture", class {
@@ -41,4 +41,41 @@ test("unknown drivers, offline exits and successful runs all retain operation me
     await runSingle({ key: "success", driver: "fixture", proxy_mode: "off" }, {}, { diagnostic: true });
     assert.equal(JSON.stringify(runtimeState.read().runs.success), before);
   } finally { rmSync(dir, { recursive: true }); }
+});
+
+test("runAll reserves the batch before its first await and releases it on every exit", async () => {
+  try {
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    let historyChecks = 0;
+    let executions = 0;
+    const dependencies = {
+      loadConfig: () => ({
+        sites: [{ key: "fixture", driver: "fixture", note: "Fixture", enabled: true, schedule: "auto" }],
+        secrets: {},
+      }),
+      successfulSiteKeysToday: async () => {
+        historyChecks++;
+        if (historyChecks === 1) await gate;
+        return new Set();
+      },
+      runSingle: async () => {
+        executions++;
+        return { success: true, message: "done" };
+      },
+    };
+    const first = runAll({ autoOnly: true, scheduleMode: "fixed" }, dependencies);
+    await assert.rejects(
+      runAll({ autoOnly: true, scheduleMode: "fixed" }, dependencies),
+      err => err?.code === "BATCH_ALREADY_RUNNING" && err.state?.preparing === true,
+    );
+    release();
+    const firstResults = await first;
+    assert.equal(firstResults.length, 1);
+    assert.equal(firstResults[0].success, true);
+    assert.equal(executions, 1);
+    assert.equal((await runAll({ autoOnly: true, scheduleMode: "fixed" }, dependencies)).length, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

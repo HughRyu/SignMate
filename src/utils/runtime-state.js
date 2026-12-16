@@ -1,5 +1,6 @@
-import { readFileSync, writeFileSync, renameSync, mkdirSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { atomicWriteFileSync } from "./atomic-file.js";
 
 // Synchronous read/modify/atomic rename keeps updates serialized within the
 // single service process. Runtime data never rewrites user configuration.
@@ -14,9 +15,7 @@ export function createRuntimeState(directory) {
     update(section, key, value) {
       const data = read();
       data[section] = { ...(data[section] || {}), [key]: value };
-      mkdirSync(directory, { recursive: true });
-      writeFileSync(`${path}.tmp`, JSON.stringify(data), { mode: 0o600 });
-      renameSync(`${path}.tmp`, path);
+      atomicWriteFileSync(path, JSON.stringify(data), { mode: 0o600 });
       return value;
     },
   };

@@ -421,7 +421,8 @@ export default class V2EXDriver extends BaseDriver {
         };
       }
 
-      const redeem = await page.goto(redeemHref, { waitUntil: "domcontentloaded", timeout });
+      const redeemUrl = new URL(redeemHref, origin).toString();
+      const redeem = await page.goto(redeemUrl, { waitUntil: "domcontentloaded", timeout });
       await page.waitForTimeout(2000);
       const finalText = await page.locator("body").innerText({ timeout: 5000 }).catch(() => "");
       const verify = await verifyV2Redeemed(page, origin, timeout);
@@ -441,7 +442,7 @@ export default class V2EXDriver extends BaseDriver {
           { label: "启动 Playwright/CloakBrowser 浏览器", ok: true },
           { label: "注入 Cookie 并准备浏览器上下文", ok: true },
           { label: "打开 V2EX 每日任务页面", ok: true, status: daily?.status() || null },
-          { label: "找到并校验官方领取奖励链接", ok: true, detail: redeemHref },
+          { label: "找到并校验官方领取奖励链接", ok: true, detail: redeemUrl },
           { label: "访问领取链接并复查已领取状态", ok: Boolean(ok), status: redeem?.status() || null, detail: `${finalPreview}${extra ? `；${extra}` : ""}` },
         ],
       };

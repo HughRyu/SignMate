@@ -30,19 +30,51 @@ export function getCookieForSite(secrets = {}, siteConfig = {}) {
   return cookie;
 }
 
-export function createHttpSession({ baseUrl, cookie = "", proxyUrl = "", timeout = 30_000, userAgent = DEFAULT_UA } = {}) {
+export function createHttpSession({
+  baseUrl,
+  cookie = "",
+  proxyUrl = "",
+  timeout = 30_000,
+  userAgent = DEFAULT_UA,
+  allowedOrigins = [],
+} = {}) {
   if (!baseUrl) throw new Error("baseUrl is required");
-  const origin = new URL(baseUrl).origin;
+  const base = new URL(baseUrl);
+  if (!/^https?:$/.test(base.protocol)) throw new Error("baseUrl 仅支持 HTTP(S)");
+  const origin = base.origin;
+  const extraOrigins = Array.isArray(allowedOrigins) ? allowedOrigins : [allowedOrigins];
+  const permittedOrigins = new Set([origin]);
+  for (const value of extraOrigins) {
+    if (!value) continue;
+    const parsed = new URL(String(value));
+    if (!/^https?:$/.test(parsed.protocol)) throw new Error("allowedOrigins 仅支持 HTTP(S)");
+    permittedOrigins.add(parsed.origin);
+  }
   const normalizedCookie = normalizeCookieHeader(cookie);
   const proxy = normalizeProxyUrl(proxyUrl || "");
   const dispatcher = proxy ? new ProxyAgent(proxy) : undefined;
 
-  const buildUrl = path => new URL(path || "/", origin).toString();
+  const resolveUrl = (path, relativeTo = origin) => {
+    const raw = String(path || "/").trim();
+    if (/[\u0000-\u001f\u007f]/.test(raw)) throw new Error("请求 URL 含非法控制字符");
+    let target;
+    try {
+      target = new URL(raw, relativeTo);
+    } catch {
+      throw new Error("请求 URL 无效");
+    }
+    if (!/^https?:$/.test(target.protocol)) throw new Error("仅允许 HTTP(S) 请求");
+    if (!permittedOrigins.has(target.origin)) {
+      throw new Error(`拒绝跨源请求：${target.origin}`);
+    }
+    return target.toString();
+  };
+  const buildUrl = path => resolveUrl(path);
   const request = async (path, options = {}) => {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), Number(options.timeout || timeout));
     try {
-      const headers = {
+      let headers = {
         "user-agent": userAgent,
         "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.8,*/*;q=0.7",
         "accept-language": "zh-CN,zh;q=0.9,en;q=0.8",
@@ -51,15 +83,35 @@ export function createHttpSession({ baseUrl, cookie = "", proxyUrl = "", timeout
         ...(normalizedCookie ? { cookie: normalizedCookie } : {}),
         ...(options.headers || {}),
       };
-      const url = /^https?:\/\//i.test(String(path || "")) ? String(path) : buildUrl(path);
-      return await undiciFetch(url, {
-        method: options.method || "GET",
+      let url = resolveUrl(path);
+      let method = options.method || "GET";
+      let body = options.body;
+      const redirectMode = options.redirect || "follow";
+      const fetchOpts = () => ({
+        method,
         headers,
-        body: options.body,
-        redirect: options.redirect || "follow",
+        body,
+        redirect: redirectMode === "follow" ? "manual" : redirectMode,
         dispatcher,
         signal: controller.signal,
       });
+      if (redirectMode !== "follow") return await undiciFetch(url, fetchOpts());
+
+      for (let redirects = 0; redirects <= 10; redirects++) {
+        const response = await undiciFetch(url, fetchOpts());
+        const location = response.headers.get("location");
+        if (![301, 302, 303, 307, 308].includes(response.status) || !location) return response;
+        await response.body?.cancel?.();
+        if (redirects === 10) throw new Error("请求重定向次数过多");
+        url = resolveUrl(location, url);
+        if (response.status === 303 || ((response.status === 301 || response.status === 302) && method === "POST")) {
+          method = method === "HEAD" ? "HEAD" : "GET";
+          body = undefined;
+          headers = Object.fromEntries(Object.entries(headers)
+            .filter(([name]) => !["content-type", "content-length"].includes(name.toLowerCase())));
+        }
+      }
+      throw new Error("请求重定向次数过多");
     } finally {
       clearTimeout(timer);
     }

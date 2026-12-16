@@ -4,9 +4,9 @@ import { failurePolicy, confirmedAuthFailure } from "./utils/failure-policy.js";
 // runner — Driver 加载与签到执行引擎
 // ============================================================
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, unlinkSync } from "node:fs";
+import { readFileSync, existsSync, unlinkSync } from "node:fs";
 import { parse, stringify } from "yaml";
-import { dirname } from "node:path";
+import { join } from "node:path";
 import logger from "./utils/logger.js";
 import notifier from "./notify.js";
 import * as store from "./store.js";
@@ -16,6 +16,7 @@ import { runtimeState, fresh } from "./utils/runtime-state.js";
 import { operations } from "./utils/operations.js";
 import { testDirect, testProxy, chooseProbeRoute } from "./utils/proxy.js";
 import BUILTIN_SITES from "./builtin-sites.js";
+import { atomicWriteFileSync } from "./utils/atomic-file.js";
 
 // Driver 注册表: name → class
 const DRIVER_REGISTRY = {};
@@ -235,8 +236,12 @@ function loadNotifyConfigSafe() {
 }
 
 
-const BATCH_STATE_PATH = fileURLToPath(new URL("../data/batch-state.json", import.meta.url));
+const BATCH_STATE_PATH = join(
+  process.env.SIGNMATE_DATA_DIR || fileURLToPath(new URL("../data", import.meta.url)),
+  "batch-state.json",
+);
 let activeBatchRun = null;
+let batchRunReservation = null;
 let batchInterruptedNotified = false;
 
 export class BatchAlreadyRunningError extends Error {
@@ -249,7 +254,7 @@ export class BatchAlreadyRunningError extends Error {
 }
 
 function assertNoActiveBatchRun() {
-  if (!activeBatchRun) return;
+  if (!activeBatchRun && !batchRunReservation) return;
   throw new BatchAlreadyRunningError(getBatchState());
 }
 
@@ -265,8 +270,7 @@ function readBatchStateSafe() {
 
 function writeBatchStateSafe(state) {
   try {
-    mkdirSync(dirname(BATCH_STATE_PATH), { recursive: true });
-    writeFileSync(BATCH_STATE_PATH, JSON.stringify(state, null, 2), "utf-8");
+    atomicWriteFileSync(BATCH_STATE_PATH, JSON.stringify(state, null, 2));
   } catch (err) {
     logger.warn(`[批量状态] 写入失败: ${err.message}`);
   }
@@ -354,9 +358,10 @@ export async function notifyActiveBatchBeforeExit(signal = "SIGTERM") {
 
 export function getBatchState() {
   const state = activeBatchRun || readBatchStateSafe();
-  if (!state) return { active: false };
-  const active = !!activeBatchRun || (!state.completedAt && !state.interruptedNotifiedAt && !state.cancelledAt && !state.interruptedAt && !state.fatalError);
-  return { ...state, active };
+  if (!state && !batchRunReservation) return { active: false };
+  if (!state) return { active: true, preparing: true, startedAt: batchRunReservation.startedAt };
+  const active = !!activeBatchRun || !!batchRunReservation || (!state.completedAt && !state.interruptedNotifiedAt && !state.cancelledAt && !state.interruptedAt && !state.fatalError);
+  return { ...state, active, ...(batchRunReservation && !activeBatchRun ? { preparing: true } : {}) };
 }
 
 export function requestBatchCancel(reason = "用户手动终止") {
@@ -420,7 +425,7 @@ export function loadConfig() {
   if (hasSitesConfig) {
     sitesRaw = parse(readFileSync(sitesPath, "utf-8")) || {};
     if (stripUserCapabilityFields(sitesRaw)) {
-      writeFileSync(sitesPath, stringify(sitesRaw), "utf-8");
+      atomicWriteFileSync(sitesPath, stringify(sitesRaw));
       logger.info("[配置] 已清理用户配置中的站点能力字段");
     }
   } else {
@@ -630,9 +635,11 @@ async function executeSingle(siteConfig, secrets) {
 /**
  * 执行所有已启用的站点任务（签到或保活）
  */
-export async function runAll(options = {}) {
-  assertNoActiveBatchRun();
-  const { sites, secrets } = loadConfig();
+async function executeBatchRun(options = {}, dependencies = {}) {
+  const loadConfigFn = dependencies.loadConfig || loadConfig;
+  const successfulSiteKeysTodayFn = dependencies.successfulSiteKeysToday || successfulSiteKeysToday;
+  const runSingleFn = dependencies.runSingle || runSingle;
+  const { sites, secrets } = loadConfigFn();
   const kind = options.kind || null;
   const autoOnly = options.autoOnly === true;
   const skipKeys = new Set(Array.isArray(options.skipKeys) ? options.skipKeys.map(String) : []);
@@ -655,7 +662,7 @@ export async function runAll(options = {}) {
     return true;
   });
 
-  const todaySuccessfulKeys = options.skipTodaySuccess === false ? new Set() : await successfulSiteKeysToday(candidates);
+  const todaySuccessfulKeys = options.skipTodaySuccess === false ? new Set() : await successfulSiteKeysTodayFn(candidates);
   const enabled = candidates.filter(s => !todaySuccessfulKeys.has(String(s.key || s.driver || ""))).sort((a, b) => {
     if (kind) return 0;
     const rank = site => siteKind(site) === "signin" ? 0 : 1;
@@ -707,7 +714,7 @@ export async function runAll(options = {}) {
       batchState.currentKey = site.key || site.driver || "";
       writeBatchStateSafe(batchState);
       try {
-        const result = await runSingle(site, secrets, { source: options.autoOnly ? "schedule" : "manual-batch" });
+        const result = await runSingleFn(site, secrets, { source: options.autoOnly ? "schedule" : "manual-batch" });
         const runScheduleMode = options.scheduleMode || options.manualScheduleMode || null;
         if (runScheduleMode) {
           result.details = { ...(result.details || {}), scheduleMode: runScheduleMode };
@@ -795,4 +802,14 @@ export async function runAll(options = {}) {
     }
   }
   return results;
+}
+
+export async function runAll(options = {}, dependencies = {}) {
+  assertNoActiveBatchRun();
+  batchRunReservation = { startedAt: new Date().toISOString() };
+  try {
+    return await executeBatchRun(options, dependencies);
+  } finally {
+    batchRunReservation = null;
+  }
 }

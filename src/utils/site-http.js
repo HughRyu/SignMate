@@ -64,6 +64,7 @@ function buildSession(siteConfig = {}, secrets = {}, sessionOptions = {}) {
     cookie,
     proxyUrl: siteConfig.proxy_url || "",
     timeout: siteConfig.timeout || 60_000,
+    allowedOrigins: siteConfig.allowed_origins || siteConfig.allowedOrigins || [],
     ...sessionOptions,
   });
   return { session, cookie };
@@ -262,7 +263,14 @@ async function readV2Balance(session, origin, steps) {
 async function runV2EX(siteConfig = {}, secrets = {}) {
   const signTime = formatTime();
   const steps = [];
-  const { session, error } = buildSession(siteConfig, secrets, { userAgent: v2exHttpUserAgent(siteConfig) });
+  const { session, error } = buildSession(siteConfig, secrets, {
+    userAgent: v2exHttpUserAgent(siteConfig),
+    allowedOrigins: [...new Set([
+      ...(siteConfig.allowed_origins || siteConfig.allowedOrigins || []),
+      "https://www.v2ex.com",
+      "https://v2ex.com",
+    ])],
+  });
   if (error) return { success: false, message: error, steps };
   const origin = String(siteConfig.base_url || "https://www.v2ex.com").replace(/\/+$/, "");
   const dailyUrl = `${origin}/mission/daily`;
