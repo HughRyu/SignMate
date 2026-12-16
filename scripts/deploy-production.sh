@@ -20,7 +20,18 @@ exec 9>"$backup_root/deploy.lock"
 flock -n 9 || { echo 'Another deployment is active' >&2; exit 1; }
 docker pull "$image"
 revision=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")
-version=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$image")
+version_label=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$image")
+case "$version_label" in
+  edge|sha-*)
+    # Main-branch images are published as edge/sha tags, so their OCI version
+    # label is not a semver. Read the version baked into the application image;
+    # this is also the version reported by /api/health and production-manifest.
+    version=$(docker run --rm --pull never --network none --entrypoint node "$image" -p 'require("/app/package.json").version')
+    ;;
+  *)
+    version=$version_label
+    ;;
+esac
 [[ "$revision" =~ ^[a-f0-9]{40}$ ]]
 [[ "$version" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]
 container=$("${compose[@]}" ps -q signmate)
@@ -64,6 +75,6 @@ actual=$(docker inspect --format '{{.Image}}' "$container")
 expected=$(docker image inspect --format '{{.Id}}' "$image")
 test "$actual" = "$expected"
 docker exec -e EXPECTED_REVISION="$revision" -e EXPECTED_VERSION="${version#v}" "$container" node -e 'fetch("http://127.0.0.1:"+(process.env.WEB_PORT||9999)+"/api/health").then(r=>r.json()).then(h=>process.exit(h.ok&&h.commit===process.env.EXPECTED_REVISION&&h.version===process.env.EXPECTED_VERSION?0:1)).catch(()=>process.exit(1))'
-docker exec "$container" node scripts/production-manifest.js > "$backup/running-manifest.json"
+docker exec -e SIGNMATE_IMAGE="$image" "$container" node scripts/production-manifest.js > "$backup/running-manifest.json"
 trap - ERR
 echo "Deployment healthy; backup: $backup; image: $image"
