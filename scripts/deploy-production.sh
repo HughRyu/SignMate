@@ -74,7 +74,7 @@ test "$healthy" = true
 actual=$(docker inspect --format '{{.Image}}' "$container")
 expected=$(docker image inspect --format '{{.Id}}' "$image")
 test "$actual" = "$expected"
-docker exec -e EXPECTED_REVISION="$revision" -e EXPECTED_VERSION="${version#v}" "$container" node -e 'fetch("http://127.0.0.1:"+(process.env.WEB_PORT||9999)+"/api/health").then(r=>r.json()).then(h=>process.exit(h.ok&&h.commit===process.env.EXPECTED_REVISION&&h.version===process.env.EXPECTED_VERSION?0:1)).catch(()=>process.exit(1))'
+docker exec -e EXPECTED_REVISION="$revision" -e EXPECTED_VERSION="${version#v}" "$container" node scripts/verify-production-health.js
 docker exec -e SIGNMATE_IMAGE="$image" "$container" node scripts/production-manifest.js > "$backup/running-manifest.json"
 trap - ERR
 echo "Deployment healthy; backup: $backup; image: $image"
