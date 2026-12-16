@@ -176,7 +176,7 @@ SignMate 内置以下站点 Driver / 站点模板。站点凭据请在 Web 面�
 | HDHome | `hdhome-org` | 签到 | API-first（浏览器兜底） |
 | HDSky | `hdsky-me` | 签到 | HTTP（共享 GD Giant 图片验证码） |
 | OpenCD | `open-cd` | 签到 | HTTP（共享 GD Giant 图片验证码） |
-| OurBits | `ourbits-club` | 保活 | API-first（浏览器兜底） |
+| OurBits | `ourbits-club` | 签到 | HTTP 状态确认；未签到时由浏览器处理 Turnstile |
 | Piggo | `piggo-me` | 保活 | API-first（浏览器兜底） |
 | PTTime | `pttime-org` | 签到 | HTTP（签到页二次确认） |
 | PterClub | `pterclub-net` | 签到 | API-first（浏览器兜底） |

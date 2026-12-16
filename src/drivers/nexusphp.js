@@ -144,6 +144,16 @@ function formatTime(date = new Date()) {
   });
 }
 
+function proxyLogTarget(proxyUrl = "") {
+  if (!proxyUrl) return "";
+  try {
+    const url = new URL(proxyUrl);
+    return `${url.protocol}//${url.host}`;
+  } catch {
+    return "已配置";
+  }
+}
+
 function numberFromMetric(value = "") {
   const n = Number(String(value || "").replace(/,/g, "").match(/[0-9]+(?:\.[0-9]+)?/)?.[0] || "");
   return Number.isFinite(n) ? n : null;
@@ -250,8 +260,6 @@ function supportsNexusApi(siteConfig = {}) {
 
 function nexusApiStatusPaths(siteKey = "") {
   if (siteKey === "hhanclub-net") return ["/attendance.php"];
-  // OurBits is keepalive-only because attendance.php requires Cloudflare Turnstile.
-  // Never visit the sign-in page from the API-first keepalive path.
   return [];
 }
 
@@ -275,6 +283,28 @@ function sanitizeInstructionalSignStats(siteKey = "", stats = {}, text = "") {
 
 function hasOurBitsTurnstile(text = "") {
   return /challenges\.cloudflare\.com\/turnstile|TurnstileCallback|captcha_note|请耐心等待签到验证程序加载/.test(String(text || ""));
+}
+
+export function isOurBitsAlreadySignedText(text = "") {
+  const compact = String(text || "").replace(/\s+/g, "");
+  const patterns = [
+    /(?:抱歉|對不起|对不起)[，,:：]?(?:您|你|妳)?(?:今天|今日)(?:已经|已經|已)[签簽]到[过過]了?/g,
+    /(?:您|你|妳)?(?:今天|今日)(?:已经|已經|已)[签簽]到[过過]了?[，,:：]?(?:请勿|請勿|无需|無需)[^。]{0,12}(?:刷新|签到|簽到)/g,
+  ];
+  return patterns.some(pattern => {
+    for (const match of compact.matchAll(pattern)) {
+      if (!/(?:如果|假如|倘若|若)$/.test(compact.slice(Math.max(0, match.index - 2), match.index))) return true;
+    }
+    return false;
+  });
+}
+
+// A Turnstile page must yield a token or leave attendance.php before it can
+// be treated as advanced. Merely being on attendance.php is not a pass.
+export function isTurnstileReadyToContinue(state = {}, pageUrl = "") {
+  if (Number(state.tokenLength) > 0) return true;
+  if (state.hasVerificationText) return false;
+  return !state.hasTurnstile || !String(pageUrl).includes("attendance.php");
 }
 
 async function readAdditionalNexusStatusPages(session, siteKey = "", stats = {}, steps = []) {
@@ -468,7 +498,7 @@ export async function runNexusApi(siteConfig = {}, secrets = {}, driverName = "N
     return { handled: true, result: { success: false, message: `${driverName} Cookie 未配置；检查时间：${signTime}`, details: { signTime, clickedSignIn: false, alreadySigned: false, verificationBlocked: false }, steps } };
   }
 
-  logger.info(`[NexusPHP/API] ${driverName} 步骤 1/4：HTTP 打开站点 → ${url}${proxy_url ? `，代理: ${proxy_url}` : ""}`);
+  logger.info(`[NexusPHP/API] ${driverName} 步骤 1/4：HTTP 打开站点 → ${url}${proxy_url ? `，代理: ${proxyLogTarget(proxy_url)}` : ""}`);
   const homeResp = await session.get("/");
   const homeHtml = await readText(homeResp);
   const homeText = htmlToText(homeHtml);
@@ -494,6 +524,96 @@ export async function runNexusApi(siteConfig = {}, secrets = {}, driverName = "N
         success: ok,
         message: buildVisitMessage(ok, stats, signTime),
         details: { ...stats, signTime, pageTitle: title, status: homeResp.status, clickedSignIn: false, alreadySigned: false, verificationBlocked: false, checkinAction: "api_keepalive" },
+        steps,
+      },
+    };
+  }
+
+  if (siteKey === "ourbits-club") {
+    if (siteConfig.verify_only === true) {
+      steps.push({ label: "HTTP 只读验证", ok: loggedIn, detail: loggedIn ? "仅确认登录态，未访问签到页" : "未确认登录态" });
+      return {
+        handled: true,
+        result: {
+          success: loggedIn,
+          message: loggedIn ? "OurBits 登录状态已确认（仅验证，未执行签到）" : "OurBits 登录状态未确认",
+          details: { ...stats, signTime, pageTitle: title, status: homeResp.status, clickedSignIn: false, alreadySigned: false, verificationBlocked: false, checkinAction: loggedIn ? "api_verified" : "api_login_failed" },
+          steps,
+        },
+      };
+    }
+    if (!loggedIn) {
+      steps.push({ label: "确认登录态", ok: false, detail: "未识别到 OurBits 登录用户，不访问签到页" });
+      return {
+        handled: true,
+        result: {
+          success: false,
+          message: `OurBits 登录态异常，请更新 Cookie；检查时间：${signTime}`,
+          details: { ...stats, signTime, pageTitle: title, status: homeResp.status, clickedSignIn: false, alreadySigned: false, verificationBlocked: false, checkinAction: "api_login_failed" },
+          steps,
+        },
+      };
+    }
+
+    let attendanceResp;
+    let attendanceHtml = "";
+    let attendanceText = "";
+    try {
+      attendanceResp = await session.get("/attendance.php");
+      attendanceHtml = await readText(attendanceResp);
+      attendanceText = htmlToText(attendanceHtml);
+    } catch (err) {
+      const detail = `访问 /attendance.php 失败：${String(err?.message || err).slice(0, 100)}`;
+      steps.push({ label: "HTTP 检查 OurBits 签到状态", ok: false, detail });
+      return { handled: false, reason: detail };
+    }
+
+    const attendanceOk = attendanceResp.status >= 200 && attendanceResp.status < 300;
+    if (!attendanceOk) {
+      steps.push({ label: "HTTP 检查 OurBits 签到状态", ok: false, status: attendanceResp.status, detail: "签到状态页返回非成功状态" });
+      return {
+        handled: true,
+        result: {
+          success: false,
+          message: `OurBits 签到状态未确认：签到页返回 HTTP ${attendanceResp.status}；检查时间：${signTime}`,
+          details: { ...stats, signTime, pageTitle: title, status: homeResp.status, attendanceStatus: attendanceResp.status, clickedSignIn: false, alreadySigned: false, verificationBlocked: false, checkinAction: "api_failed" },
+          steps,
+        },
+      };
+    }
+
+    if (!isOurBitsAlreadySignedText(attendanceText)) {
+      const needsVerification = hasOurBitsTurnstile(attendanceHtml) || hasVerification(attendanceText);
+      steps.push({
+        label: "HTTP 检查 OurBits 签到状态", ok: false, status: attendanceResp.status,
+        detail: needsVerification ? "签到页尚未完成，存在 Turnstile/验证步骤，交由浏览器继续" : "签到页未显示今日已完成",
+      });
+      return { handled: false, reason: needsVerification ? "ourbits_turnstile_required" : "ourbits_attendance_not_confirmed" };
+    }
+
+    stats = sanitizeInstructionalSignStats(
+      siteKey,
+      mergeStats(stats, parsePtStats(attendanceText, siteKey)),
+      attendanceText,
+    );
+    if (stats.bonusGain) stats = { ...stats, rewardName: "魔力值" };
+    stats = {
+      ...stats,
+      signText: `今日已签到${stats.bonusGain ? `，本次签到已得 ${stats.bonusGain}${stats.rewardName ? ` ${stats.rewardName}` : ""}` : ""}`,
+    };
+    steps.push({ label: "HTTP 确认 OurBits 签到状态", ok: true, status: attendanceResp.status, detail: "签到页明确显示今日已经签到" });
+    steps.push({ label: "读取 PT 账号信息", ok: !!stats.username || !!stats.bonus, detail: buildPtInfoDetail(stats) });
+    const messageParts = ["今日已签到"];
+    if (stats.bonusGain) messageParts.push(`本次签到已得 ${stats.bonusGain}${stats.rewardName ? ` ${stats.rewardName}` : ""}`);
+    if (stats.bonus) messageParts.push(`魔力值 ${stats.bonus}`);
+    if (stats.ratio) messageParts.push(`分享率 ${stats.ratio}`);
+    messageParts.push(`检查时间：${signTime}`);
+    return {
+      handled: true,
+      result: {
+        success: true,
+        message: messageParts.join("；"),
+        details: { ...stats, signTime, pageTitle: title, status: homeResp.status, attendanceStatus: attendanceResp.status, clickedSignIn: false, alreadySigned: true, verificationBlocked: false, checkinAction: "api_already_signed" },
         steps,
       },
     };
@@ -703,11 +823,6 @@ export async function runNexusApi(siteConfig = {}, secrets = {}, driverName = "N
     };
   }
 
-  if (siteKey === "ourbits-club" && hasOurBitsTurnstile(allStatusText) && !already) {
-    steps.push({ label: "HTTP 检测 OurBits Turnstile", ok: false, detail: "签到页需要 Cloudflare Turnstile，未确认已签到" });
-    return { handled: false, reason: "ourbits_turnstile_required" };
-  }
-
   const signedByHttp = already || !!stats.bonusGain || /[签簽]到已得|已[签簽]到|今日已[签簽]到|已经[签簽]到|本次[签簽]到获得|[签簽]到获得\s*[0-9,.]+/i.test(stats.signText || "");
   if (signedByHttp) {
     steps.push({ label: "HTTP 检查签到状态", ok: true, detail: stats.signText || "HTTP 页面显示今日已签到" });
@@ -798,15 +913,19 @@ async function waitForTurnstileChallenge(page, siteName = "NexusPHP", timeoutMs 
       };
     }).catch(() => ({ tokenLength: 0, hasVerificationText: false, hasTurnstile: false, hasForm: false }));
     tokenLength = state.tokenLength || 0;
-    continued = !state.hasVerificationText && (!state.hasTurnstile || page.url().includes("attendance.php"));
+    continued = isTurnstileReadyToContinue(state, page.url());
     if (tokenLength > 0 || continued) {
       if (tokenLength > 0 && state.hasForm) {
-        await page.evaluate(() => document.querySelector("#attendance-form")?.submit()).catch(() => {});
+        await Promise.all([
+          page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 8000 }).catch(() => {}),
+          page.evaluate(() => document.querySelector("#attendance-form")?.submit()).catch(() => {}),
+        ]);
+      } else {
+        await Promise.race([
+          page.waitForLoadState("domcontentloaded", { timeout: 8000 }).catch(() => {}),
+          page.waitForLoadState("networkidle", { timeout: 8000 }).catch(() => {}),
+        ]);
       }
-      await Promise.race([
-        page.waitForLoadState("domcontentloaded", { timeout: 8000 }).catch(() => {}),
-        page.waitForLoadState("networkidle", { timeout: 8000 }).catch(() => {}),
-      ]);
       await page.waitForTimeout(1500);
       return { present: true, passed: true, tokenLength };
     }
@@ -893,7 +1012,7 @@ export default class NexusPhpDriver extends WebsiteDriver {
     const steps = [];
     const totpSecret = getTotpSecret(this.secrets, this.siteConfig);
 
-    logger.info(`[NexusPHP] ${this.name} 步骤 1/6：启动 Playwright 浏览器${proxy_url ? `，代理: ${proxy_url}` : ""}`);
+    logger.info(`[NexusPHP] ${this.name} 步骤 1/6：启动 Playwright 浏览器${proxy_url ? `，代理: ${proxyLogTarget(proxy_url)}` : ""}`);
     const browser = await launchBrowser({
       chromium,
       siteConfig: this.siteConfig,
@@ -1046,7 +1165,7 @@ ${siteExtra.panelText}`);
 
       const beforeBonus = stats.bonus || "";
       let clicked = false;
-      let already = /[签簽]到已得|已[签簽]到|今日已[签簽]到|已经[签簽]到/.test(text);
+      let already = siteKey === "ourbits-club" ? false : /[签簽]到已得|已[签簽]到|今日已[签簽]到|已经[签簽]到/.test(text);
       let blocked = false;
       let clickDetail = "未发现签到入口";
       let hasOpenCdCaptchaFrame = false;
@@ -1199,14 +1318,29 @@ ${verifyExtra.panelText}`);
               detail: turnstile.passed ? "验证 token 已生成/页面已继续" : "未生成验证 token，需人工验证或更可信浏览器环境",
             };
             // 只有验证明确通过，或最终确实因此失败时，才展示 Turnstile 步骤。
-            // OurBits 这类站点可能未显式生成 token，但后续已通过签到文案/魔力增量确认成功；这种情况不展示误导性警告。
+            // 个别站点完成签到后不保留 token，需由后续签到页回执单独确认。
             if (turnstile.passed) steps.push(turnstileStep);
           }
           const slideSolved = turnstile.present ? false : await solveSimpleSlideCheck(page, this.name);
           if (slideSolved) {
             steps.push({ label: "通过简单滑块认证", ok: true, detail: "已拖动滑块并刷新签到页" });
           }
+          let ourBitsAttendanceConfirmed = false;
           let afterClickText = await page.locator("body").innerText({ timeout: 5000 }).catch(() => "");
+          if (siteKey === "ourbits-club") {
+            // 首页的“签到已得”可能来自历史奖励；只认签到页对今日状态的明确回执。
+            const verifyResponse = await page.goto(new URL("/attendance.php", url).toString(), {
+              waitUntil: "domcontentloaded", timeout: Math.min(timeout, 20_000),
+            }).catch(() => null);
+            await page.waitForLoadState("networkidle", { timeout: 8_000 }).catch(() => {});
+            afterClickText = await page.locator("body").innerText({ timeout: 5000 }).catch(() => afterClickText);
+            ourBitsAttendanceConfirmed = Boolean(verifyResponse && verifyResponse.status() >= 200 &&
+              verifyResponse.status() < 400 && isOurBitsAlreadySignedText(afterClickText));
+            already = ourBitsAttendanceConfirmed;
+            if (ourBitsAttendanceConfirmed) {
+              steps.push({ label: "确认 OurBits 签到结果", ok: true, detail: "签到页明确显示今日已经签到" });
+            }
+          }
           const clickTotp = await trySubmitTotp(page, totpSecret, this.name, steps);
           if (clickTotp.present && clickTotp.passed) {
             await page.goto(url, { waitUntil: "domcontentloaded", timeout: 20_000 }).catch(() => {});
@@ -1240,12 +1374,22 @@ ${siteExtra.panelText}`);
               bonusGain: stats.bonusGain || "",
             };
           } else {
-            blocked = (hasOpenCdCaptchaFrame && !openCdCaptchaSolved) || hasVerification(text.replace(/未验证用户\s*\d+|被警告用户\s*\d+|被禁用户\s*\d+/g, "")) || isTwoFactorPage(text, page.url());
+            blocked = !ourBitsAttendanceConfirmed
+              && ((hasOpenCdCaptchaFrame && !openCdCaptchaSolved) || hasVerification(text.replace(/未验证用户\s*\d+|被警告用户\s*\d+|被禁用户\s*\d+/g, "")) || isTwoFactorPage(text, page.url()));
           }
-          already = already || (siteKey !== "ourbits-club" && /[签簽]到已得|已[签簽]到|[签簽]到成功|今日已[签簽]到|已经[签簽]到|本次[签簽]到获得|[签簽]到获得\s*[0-9,.]+\s*个/.test(text));
+          already = already || (siteKey === "ourbits-club"
+            ? isOurBitsAlreadySignedText(text)
+            : /[签簽]到已得|已[签簽]到|[签簽]到成功|今日已[签簽]到|已经[签簽]到|本次[签簽]到获得|[签簽]到获得\s*[0-9,.]+\s*个/.test(text));
           if (already && stats.bonusGain) {
             loggedIn = true;
             blocked = false;
+          }
+          if (siteKey === "ourbits-club" && already) {
+            if (stats.bonusGain) stats = { ...stats, rewardName: "魔力值" };
+            stats = {
+              ...stats,
+              signText: `今日已签到${stats.bonusGain ? `，本次签到已得 ${stats.bonusGain}${stats.rewardName ? ` ${stats.rewardName}` : ""}` : ""}`,
+            };
           }
           if (blocked && turnstileStep && turnstileStep.ok === false && !steps.includes(turnstileStep)) {
             steps.push(turnstileStep);
@@ -1289,7 +1433,7 @@ ${siteExtra.panelText}`);
       return {
         success: ok,
         message: messageParts.join("；"),
-        details: { ...stats, signTime, pageTitle: title, status, clickedSignIn: clicked, alreadySigned: already, verificationBlocked: blocked, verificationType: isTwoFactorPage(text, page.url()) ? "2fa" : undefined, twoFactorRequired: isTwoFactorPage(text, page.url()) || undefined, checkinAction: openCdCaptchaSolved ? "captcha_solved" : undefined },
+        details: { ...stats, signTime, pageTitle: title, status, clickedSignIn: clicked, alreadySigned: already, verificationBlocked: blocked, verificationType: isTwoFactorPage(text, page.url()) ? "2fa" : undefined, twoFactorRequired: isTwoFactorPage(text, page.url()) || undefined, checkinAction: openCdCaptchaSolved ? "captcha_solved" : (siteKey === "ourbits-club" && already ? "browser_signed" : undefined) },
         steps,
       };
     } finally {

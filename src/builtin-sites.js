@@ -353,15 +353,13 @@ export const BUILTIN_SITES = {
     "timeout": 30000,
     "base_url": "https://ourbits.club/",
     "category": "pt",
-    "kind": "visit",
-    "enforced_kind": "visit",
+    "kind": "signin",
     "login_keyword": "OurBits",
-    "verification_type": "Cloudflare Turnstile",
+    "verification_type": "Cloudflare Turnstile（仅提交签到时）",
     "verification_auto": false,
-    "signin_blocked_by_verification": true,
-    "verification_note": "OurBits 签到页需要 Cloudflare Turnstile，自动通过不稳定；已改为保活访问，不再触发签到入口。",
+    "signin_blocked_by_verification": false,
     "proxy": "auto",
-    "signin_mode": "visit"
+    "signin_mode": "api"
   },
   "piggo-me": {
     "enabled": true,
