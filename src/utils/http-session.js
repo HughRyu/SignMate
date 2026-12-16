@@ -53,6 +53,39 @@ export function createHttpSession({
   const normalizedCookie = normalizeCookieHeader(cookie);
   const proxy = normalizeProxyUrl(proxyUrl || "");
   const dispatcher = proxy ? new ProxyAgent(proxy) : undefined;
+  const cookieJar = new Map();
+  for (const part of normalizedCookie.split(";")) {
+    const separator = part.indexOf("=");
+    if (separator <= 0) continue;
+    cookieJar.set(part.slice(0, separator).trim(), part.slice(separator + 1).trim());
+  }
+  const cookieHeader = () => [...cookieJar.entries()]
+    .map(([name, value]) => `${name}=${value}`)
+    .join("; ");
+  const updateCookieJar = (response, responseUrl) => {
+    try {
+      if (new URL(responseUrl).origin !== origin) return;
+      const setCookies = typeof response.headers.getSetCookie === "function"
+        ? response.headers.getSetCookie()
+        : [];
+      for (const raw of setCookies) {
+        const first = String(raw || "").split(";", 1)[0];
+        const separator = first.indexOf("=");
+        if (separator <= 0) continue;
+        const name = first.slice(0, separator).trim();
+        const value = first.slice(separator + 1).trim();
+        const attributes = String(raw || "").toLowerCase();
+        const maxAge = attributes.match(/;\s*max-age=(-?\d+)/)?.[1];
+        const expires = attributes.match(/;\s*expires=([^;]+)/)?.[1];
+        const expired = (maxAge !== undefined && Number(maxAge) <= 0)
+          || (maxAge === undefined && expires && Date.parse(expires) < Date.now());
+        if (expired) cookieJar.delete(name);
+        else cookieJar.set(name, value);
+      }
+    } catch {
+      // Preserve the original response if a server emits a malformed header.
+    }
+  };
 
   const resolveUrl = (path, relativeTo = origin) => {
     const raw = String(path || "/").trim();
@@ -87,6 +120,13 @@ export function createHttpSession({
       let method = options.method || "GET";
       let body = options.body;
       const redirectMode = options.redirect || "follow";
+      const hasExplicitCookie = Object.keys(options.headers || {}).some(name => name.toLowerCase() === "cookie");
+      const applySessionCookie = () => {
+        if (hasExplicitCookie) return;
+        const value = new URL(url).origin === origin ? cookieHeader() : normalizedCookie;
+        if (value) headers.cookie = value;
+        else delete headers.cookie;
+      };
       const fetchOpts = () => ({
         method,
         headers,
@@ -95,10 +135,17 @@ export function createHttpSession({
         dispatcher,
         signal: controller.signal,
       });
-      if (redirectMode !== "follow") return await undiciFetch(url, fetchOpts());
+      if (redirectMode !== "follow") {
+        applySessionCookie();
+        const response = await undiciFetch(url, fetchOpts());
+        updateCookieJar(response, url);
+        return response;
+      }
 
       for (let redirects = 0; redirects <= 10; redirects++) {
+        applySessionCookie();
         const response = await undiciFetch(url, fetchOpts());
+        updateCookieJar(response, url);
         const location = response.headers.get("location");
         if (![301, 302, 303, 307, 308].includes(response.status) || !location) return response;
         await response.body?.cancel?.();
@@ -133,7 +180,15 @@ export function createHttpSession({
     });
   };
 
-  return { origin, cookie: normalizedCookie, proxyUrl: proxy, get, postForm, request, buildUrl };
+  return {
+    origin,
+    get cookie() { return cookieHeader(); },
+    proxyUrl: proxy,
+    get,
+    postForm,
+    request,
+    buildUrl,
+  };
 }
 
 export async function readText(response) {

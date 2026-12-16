@@ -7,9 +7,9 @@
 
 import WebsiteDriver from "./website.js";
 import logger from "../utils/logger.js";
-import { ocr } from "../captcha-ocr.js";
+import { ocr, recognizeGdGiantCaptcha } from "../captcha-ocr.js";
 import { createHmac } from "node:crypto";
-import { createHttpSession, getCookieForSite, htmlToText, pageTitleFromHtml, readText } from "../utils/http-session.js";
+import { createHttpSession, getCookieForSite, htmlToText, pageTitleFromHtml, readJson, readText } from "../utils/http-session.js";
 import { resolveChromiumExecutablePath, launchBrowser } from "../utils/browser.js";
 
 
@@ -329,7 +329,130 @@ function buildVisitMessage(ok, stats = {}, signTime = "") {
   return messageParts.join("；");
 }
 
-async function runNexusApi(siteConfig = {}, secrets = {}, driverName = "NexusPHP") {
+function getHtmlInputValue(html = "", name = "") {
+  if (!name) return "";
+  for (const tag of String(html || "").match(/<input\b[^>]*>/gi) || []) {
+    if (!new RegExp(`\\bname\\s*=\\s*["']${name}["']`, "i").test(tag)) continue;
+    const value = tag.match(/\bvalue\s*=\s*(["'])(.*?)\1/i)?.[2];
+    if (value !== undefined) return value;
+  }
+  return "";
+}
+
+function isHdskySignedInHtml(html = "") {
+  return /id\s*=\s*["']showup["'][^>]*>[\s\S]{0,80}?(?:已[簽签]到|Showed\s*Up)/i.test(html)
+    || /已[簽签]到\s*\(\s*Showed\s*Up\s*\)/i.test(html);
+}
+
+function isOpenCdSignedInHtml(html = "") {
+  const text = htmlToText(html);
+  return /查看[簽签]到[記记]錄/.test(text)
+    || (!/javascript:\s*signin\s*\(/i.test(String(html || "")) && /[簽签]到[記记]錄/.test(text));
+}
+
+async function solveNexusGdGiantSignIn(session, { siteKey, siteConfig = {}, steps = [], siteName = "NexusPHP" } = {}) {
+  const maxAttempts = Math.max(1, Math.min(8, Number(siteConfig.captcha_attempts || siteConfig.ocr_attempts || 3)));
+  let lastFailure = "";
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      let imagehash = "";
+      let csrfToken = "";
+      if (siteKey === "hdsky-me") {
+        const codeResp = await session.postForm("/image_code_ajax.php", { action: "new" }, { referer: "/" });
+        const payload = await readJson(codeResp);
+        if (!payload.json?.success || !/^[a-f0-9]{32}$/i.test(String(payload.json.code || ""))) {
+          lastFailure = `获取验证码失败（HTTP ${codeResp.status}）`;
+          steps.push({ label: "获取 HDSky 图片验证码", ok: false, detail: lastFailure });
+          continue;
+        }
+        imagehash = payload.json.code;
+        steps.push({ label: "获取 HDSky 图片验证码", ok: true, detail: `第 ${attempt}/${maxAttempts} 次` });
+      } else if (siteKey === "open-cd") {
+        const pluginResp = await session.get("/plugin_sign-in.php");
+        const pluginHtml = await readText(pluginResp);
+        imagehash = getHtmlInputValue(pluginHtml, "imagehash");
+        csrfToken = getHtmlInputValue(pluginHtml, "csrf_token");
+        if (!/^[a-f0-9]{32}$/i.test(imagehash) || !csrfToken) {
+          lastFailure = `读取 OpenCD 签到表单失败（HTTP ${pluginResp.status}）`;
+          steps.push({ label: "读取 OpenCD 签到表单", ok: false, detail: lastFailure });
+          continue;
+        }
+        steps.push({ label: "读取 OpenCD 签到表单", ok: true, detail: `第 ${attempt}/${maxAttempts} 次` });
+      } else {
+        return { success: false, attempts: attempt - 1, failureReason: "unsupported_site" };
+      }
+
+      const imageResp = await session.get(`/image.php?action=regimage&imagehash=${encodeURIComponent(imagehash)}`);
+      if (imageResp.status < 200 || imageResp.status >= 300) {
+        lastFailure = `获取验证码图片失败（HTTP ${imageResp.status}）`;
+        steps.push({ label: "读取图片验证码", ok: false, detail: lastFailure });
+        continue;
+      }
+      const imageBuffer = Buffer.from(await imageResp.arrayBuffer());
+      const answer = await recognizeGdGiantCaptcha(imageBuffer, { maxChars: 6 });
+      if (!/^[A-Z0-9]{6}$/.test(answer)) {
+        lastFailure = "GD Giant 位图字体识别结果不是 6 位";
+        steps.push({ label: "识别图片验证码", ok: false, detail: lastFailure });
+        continue;
+      }
+      steps.push({ label: "识别图片验证码", ok: true, detail: `GD Giant 位图字体，第 ${attempt} 次识别为 6 位` });
+
+      let response;
+      if (siteKey === "hdsky-me") {
+        const submitResp = await session.postForm("/showup.php", {
+          action: "showup",
+          imagehash,
+          imagestring: answer,
+        }, { referer: "/" });
+        const payload = await readJson(submitResp);
+        const body = payload.json || {};
+        const alreadySigned = String(body.message || "") === "date_unmatch";
+        const success = body.success === true || body.success === "true";
+        response = {
+          success: success || alreadySigned,
+          alreadySigned,
+          reward: success ? String(body.message ?? "") : "",
+          state: alreadySigned ? "date_unmatch" : (success ? "success" : String(body.message || `http_${submitResp.status}`)),
+          httpStatus: submitResp.status,
+        };
+      } else {
+        const submitResp = await session.postForm("/plugin_sign-in.php?cmd=signin", {
+          csrf_token: csrfToken,
+          imagehash,
+          imagestring: answer,
+        }, { referer: "/plugin_sign-in.php" });
+        const payload = await readJson(submitResp);
+        const body = payload.json || {};
+        const success = body.state === "success";
+        response = {
+          success,
+          alreadySigned: false,
+          reward: success ? String(body.integral ?? "") : "",
+          days: success ? String(body.signindays ?? "") : "",
+          state: success ? "success" : (String(body.state || body.msg || "") || `http_${submitResp.status}`),
+          httpStatus: submitResp.status,
+        };
+      }
+
+      if (response.success) {
+        steps.push({
+          label: response.alreadySigned ? "确认今日签到状态" : "提交图片验证码",
+          ok: true,
+          detail: response.alreadySigned ? "站点返回 date_unmatch，今日已签到" : `第 ${attempt} 次通过，站点返回 success`,
+        });
+        return { ...response, attempts: attempt };
+      }
+      lastFailure = `站点返回 ${response.state || "未知结果"}`;
+      steps.push({ label: "提交图片验证码", ok: false, detail: `第 ${attempt}/${maxAttempts} 次未通过：${response.state || "未知结果"}` });
+    } catch (err) {
+      lastFailure = String(err?.message || err || "unknown_error").slice(0, 120);
+      steps.push({ label: `${siteName} 图片验证码签到`, ok: false, detail: `第 ${attempt}/${maxAttempts} 次异常：${lastFailure}` });
+    }
+  }
+  return { success: false, attempts: maxAttempts, failureReason: lastFailure || "captcha_failed" };
+}
+
+export async function runNexusApi(siteConfig = {}, secrets = {}, driverName = "NexusPHP") {
   const { base_url, timeout = 60_000, proxy_url } = siteConfig;
   if (!base_url) return { handled: true, result: { success: false, message: "基础 URL 未配置" } };
   const siteKey = siteConfig.key || siteConfig.id || siteConfig.driver || "";
@@ -376,23 +499,82 @@ async function runNexusApi(siteConfig = {}, secrets = {}, driverName = "NexusPHP
     };
   }
 
-  const already = /已签到|Showed\s*Up|今日已[签簽]到|已经[签簽]到|这是您的第\s*\d+\s*次[签簽]到/i.test(allStatusText);
-  if (siteKey === "hdsky-me") {
+  const already = siteKey === "hdsky-me"
+    ? isHdskySignedInHtml(homeHtml)
+    : (siteKey === "open-cd" ? isOpenCdSignedInHtml(homeHtml) : /已签到|Showed\s*Up|今日已[签簽]到|已经[签簽]到|这是您的第\s*\d+\s*次[签簽]到/i.test(allStatusText));
+
+  if (siteKey === "hdsky-me" || siteKey === "open-cd") {
     if (already) {
-      stats = { ...stats, signText: stats.signText || "今日已签到" };
+      stats = { ...stats, signText: stats.signText && !/^[簽签]到$/.test(stats.signText) ? stats.signText : "今日已签到" };
       steps.push({ label: "检查签到状态", ok: true, detail: "HTTP 页面显示今日已签到" });
       steps.push({ label: "读取 PT 账号信息", ok: !!stats.username || !!stats.bonus, detail: buildPtInfoDetail(stats) });
       return {
         handled: true,
         result: {
-          success: loggedIn,
+          success: loggedIn || homeResp.status >= 200 && homeResp.status < 400,
           message: `今日已签到${stats.bonus ? `；魔力值 ${stats.bonus}` : ""}${stats.ratio ? `；分享率 ${stats.ratio}` : ""}；检查时间：${signTime}`,
           details: { ...stats, signTime, pageTitle: title, status: homeResp.status, clickedSignIn: false, alreadySigned: true, verificationBlocked: false, checkinAction: "api_already_signed" },
           steps,
         },
       };
     }
-    return { handled: false, reason: "hdsky_captcha_not_promoted" };
+
+    const captchaResult = await solveNexusGdGiantSignIn(session, { siteKey, siteConfig, steps, siteName: driverName });
+    if (!captchaResult.success) {
+      return {
+        handled: true,
+        result: {
+          success: false,
+          message: `签到图片验证码未通过（已尝试 ${captchaResult.attempts} 次${captchaResult.failureReason ? `，最后结果：${captchaResult.failureReason}` : ""}）；检查时间：${signTime}`,
+          details: { ...stats, signTime, pageTitle: title, status: homeResp.status, clickedSignIn: true, alreadySigned: false, verificationBlocked: true, verificationType: "GD Giant 图片验证码", captchaAttempts: captchaResult.attempts, checkinAction: "captcha_failed" },
+          steps,
+        },
+      };
+    }
+
+    let verifyHtml = "";
+    try {
+      const verifyResp = await session.get("/");
+      verifyHtml = await readText(verifyResp);
+      const verifyText = htmlToText(verifyHtml);
+      stats = sanitizeInstructionalSignStats(siteKey, mergeStats(stats, parsePtStats(verifyText, siteKey)), verifyText);
+    } catch (err) {
+      steps.push({ label: "刷新签到状态", ok: false, detail: `读取首页失败（站点已返回签到成功）：${String(err?.message || err).slice(0, 80)}` });
+    }
+
+    const signedNow = !captchaResult.alreadySigned;
+    const rewardText = captchaResult.reward && captchaResult.reward !== "date_unmatch" ? captchaResult.reward : "";
+    const dayText = captchaResult.days !== undefined && captchaResult.days !== "" ? `，连续 ${captchaResult.days} 天` : "";
+    const signText = signedNow
+      ? `签到成功${siteKey === "open-cd" ? dayText : ""}${rewardText ? `，本次增加魔力 ${rewardText}` : ""}`
+      : "今日已签到";
+    stats = { ...stats, signText, bonusGain: rewardText, rewardName: rewardText ? "魔力值" : stats.rewardName };
+    steps.push({ label: "读取 PT 账号信息", ok: !!stats.username || !!stats.bonus || !!rewardText, detail: buildPtInfoDetail({ ...stats, bonusGain: rewardText, rewardName: "魔力值" }) });
+
+    const messageParts = [signText];
+    if (stats.bonus) messageParts.push(`魔力值 ${stats.bonus}`);
+    if (stats.ratio) messageParts.push(`分享率 ${stats.ratio}`);
+    messageParts.push(`检查时间：${signTime}`);
+    return {
+      handled: true,
+      result: {
+        success: true,
+        message: messageParts.join("；"),
+        details: {
+          ...stats,
+          signTime,
+          pageTitle: title,
+          status: homeResp.status,
+          clickedSignIn: true,
+          alreadySigned: !!captchaResult.alreadySigned,
+          verificationBlocked: false,
+          verificationType: "GD Giant 图片验证码",
+          captchaAttempts: captchaResult.attempts,
+          checkinAction: captchaResult.alreadySigned ? "api_already_signed" : "gd_captcha_signin",
+        },
+        steps,
+      },
+    };
   }
 
   if (siteKey === "ourbits-club" && hasOurBitsTurnstile(allStatusText) && !already) {
@@ -549,18 +731,25 @@ ${body}`)) return false;
 
 export default class NexusPhpDriver extends WebsiteDriver {
   async signIn() {
+    const requestedSiteKey = this.siteConfig.key || this.siteConfig.id || "";
+    const apiOnlyCaptchaSite = requestedSiteKey === "hdsky-me" || requestedSiteKey === "open-cd";
     if (wantsApiMode(this.siteConfig)) {
       try {
         const api = await runNexusApi(this.siteConfig, this.secrets, this.name);
         if (api.handled) return api.result;
+        if (apiOnlyCaptchaSite) return { success: false, message: `HTTP/API 模式未能处理：${api.reason || "未实现"}` };
         if (!allowsBrowserFallback(this.siteConfig)) {
           return { success: false, message: `HTTP/API 模式未能处理：${api.reason || "未实现"}` };
         }
         logger.warn(`[NexusPHP/API] ${this.name} HTTP/API 未处理，回退 Playwright：${api.reason || "unknown"}`);
       } catch (err) {
+        if (apiOnlyCaptchaSite) return { success: false, message: `HTTP/API 执行失败：${err.message}` };
         if (!allowsBrowserFallback(this.siteConfig)) return { success: false, message: `HTTP/API 执行失败：${err.message}` };
         logger.warn(`[NexusPHP/API] ${this.name} HTTP/API 失败，回退 Playwright：${err.message}`);
       }
+    }
+    if (apiOnlyCaptchaSite) {
+      return { success: false, message: `${this.name} 使用共享 GD Giant 图片验证码 HTTP 流程，请启用默认 API 模式` };
     }
     const { chromium } = await import("playwright-core");
     const {
@@ -781,7 +970,9 @@ ${siteExtra.panelText}`);
               for (let attempt = 1; attempt <= maxOcrAttempts && !openCdCaptchaSolved; attempt++) {
                 const captchaBuf = await captchaImg.screenshot({ type: "png", timeout: 8_000 });
                 logger.info(`[NexusPHP] ${this.name} 验证码截图已获取 (${attempt}/${maxOcrAttempts}), ${captchaBuf.length} bytes`);
-                const captchaText = await ocr(captchaBuf, siteKey === "open-cd" ? { minLen: 6, maxLen: 6, width: 300, psm: "8" } : {});
+                const captchaText = siteKey === "open-cd"
+                  ? await recognizeGdGiantCaptcha(captchaBuf, { maxChars: 6 })
+                  : await ocr(captchaBuf, {});
                 lastCaptchaText = captchaText;
                 logger.info(`[NexusPHP] ${this.name} OCR 识别结果 (${attempt}/${maxOcrAttempts}): "${captchaText}"`);
                 if (captchaText && (siteKey === "open-cd" ? /^[A-Z0-9]{6}$/.test(captchaText) : (captchaText.length >= 4 && captchaText.length <= 8))) {

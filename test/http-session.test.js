@@ -72,3 +72,35 @@ test("HTTP session follows validated redirects and only shares cookies with expl
     await new Promise(resolve => destination.server.close(resolve));
   }
 });
+
+test("HTTP session applies same-origin Set-Cookie updates and removals", async () => {
+  const received = [];
+  const server = await listen((req, res) => {
+    received.push({ url: req.url, cookie: req.headers.cookie || "" });
+    if (req.url === "/set") {
+      res.setHeader("set-cookie", [
+        "c_csrf=fresh; Path=/; HttpOnly",
+        "remember=yes; Path=/; Max-Age=3600",
+      ]);
+    } else if (req.url === "/clear") {
+      res.setHeader("set-cookie", "c_csrf=; Path=/; Max-Age=0");
+    }
+    res.writeHead(200, { "content-type": "text/plain" });
+    res.end("ok");
+  });
+  try {
+    const session = createHttpSession({ baseUrl: server.url, cookie: "session=secret; c_csrf=stale" });
+    await session.get("/set");
+    await session.get("/check");
+    await session.get("/clear");
+    await session.get("/final");
+    assert.equal(received[0].cookie, "session=secret; c_csrf=stale");
+    assert.match(received[1].cookie, /c_csrf=fresh/);
+    assert.match(received[1].cookie, /remember=yes/);
+    assert.match(received[2].cookie, /c_csrf=fresh/);
+    assert.doesNotMatch(received[3].cookie, /c_csrf=/);
+    assert.match(received[3].cookie, /session=secret/);
+  } finally {
+    await new Promise(resolve => server.server.close(resolve));
+  }
+});

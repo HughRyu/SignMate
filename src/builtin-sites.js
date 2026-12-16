@@ -315,11 +315,13 @@ export const BUILTIN_SITES = {
     "timeout": 30000,
     "base_url": "https://hdsky.me/",
     "category": "pt",
-    "kind": "visit",
-    "enforced_kind": "visit",
+    "kind": "signin",
     "login_keyword": "HDSky",
     "proxy": "auto",
-    "signin_mode": "visit"
+    "signin_mode": "api",
+    "verification_type": "GD Giant 图片验证码（自动识别）",
+    "verification_auto": true,
+    "signin_blocked_by_verification": false
   },
   "open-cd": {
     "enabled": true,
@@ -332,10 +334,13 @@ export const BUILTIN_SITES = {
     "timeout": 30000,
     "base_url": "https://open.cd/",
     "category": "pt",
-    "kind": "visit",
+    "kind": "signin",
     "login_keyword": "OpenCD",
     "proxy": "auto",
-    "signin_mode": "visit"
+    "signin_mode": "api",
+    "verification_type": "GD Giant 图片验证码（自动识别）",
+    "verification_auto": true,
+    "signin_blocked_by_verification": false
   },
   "ourbits-club": {
     "enabled": true,
