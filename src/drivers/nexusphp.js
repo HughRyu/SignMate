@@ -271,34 +271,6 @@ function mergeSignOnlyStats(base = {}, extra = {}) {
   return { ...base, ...picked };
 }
 
-function sanitizeInstructionalSignStats(siteKey = "", stats = {}, text = "") {
-  if (siteKey !== "ourbits-club") return stats;
-  const signText = String(stats.signText || "");
-  const source = String(text || "");
-  const instructional = /首次[签簽]到获得|每次[签簽]到可额外获得|连续[签簽]到\s*\d+\s*天后/.test(signText)
-    || (/首次[签簽]到获得\s*10\s*个魔力值/.test(source) && /^(?:签到获得 10 个魔力值|签到)$/.test(signText));
-  if (!instructional) return stats;
-  return { ...stats, signText: "", bonusGain: "", rewardName: "" };
-}
-
-function hasOurBitsTurnstile(text = "") {
-  return /challenges\.cloudflare\.com\/turnstile|TurnstileCallback|captcha_note|请耐心等待签到验证程序加载/.test(String(text || ""));
-}
-
-export function isOurBitsAlreadySignedText(text = "") {
-  const compact = String(text || "").replace(/\s+/g, "");
-  const patterns = [
-    /(?:抱歉|對不起|对不起)[，,:：]?(?:您|你|妳)?(?:今天|今日)(?:已经|已經|已)[签簽]到[过過]了?/g,
-    /(?:您|你|妳)?(?:今天|今日)(?:已经|已經|已)[签簽]到[过過]了?[，,:：]?(?:请勿|請勿|无需|無需)[^。]{0,12}(?:刷新|签到|簽到)/g,
-  ];
-  return patterns.some(pattern => {
-    for (const match of compact.matchAll(pattern)) {
-      if (!/(?:如果|假如|倘若|若)$/.test(compact.slice(Math.max(0, match.index - 2), match.index))) return true;
-    }
-    return false;
-  });
-}
-
 // A Turnstile page must yield a token or leave attendance.php before it can
 // be treated as advanced. Merely being on attendance.php is not a pass.
 export function isTurnstileReadyToContinue(state = {}, pageUrl = "") {
@@ -503,10 +475,10 @@ export async function runNexusApi(siteConfig = {}, secrets = {}, driverName = "N
   const homeHtml = await readText(homeResp);
   const homeText = htmlToText(homeHtml);
   const title = pageTitleFromHtml(homeHtml);
-  let stats = sanitizeInstructionalSignStats(siteKey, parsePtStats(homeText, siteKey), homeText);
+  let stats = parsePtStats(homeText, siteKey);
   const extraStatus = await readAdditionalNexusStatusPages(session, siteKey, stats, steps);
   const allStatusText = `${homeText}\n${extraStatus.text || ""}`;
-  stats = sanitizeInstructionalSignStats(siteKey, mergeStats(parsePtStats(allStatusText, siteKey), extraStatus.stats), allStatusText);
+  stats = mergeStats(parsePtStats(allStatusText, siteKey), extraStatus.stats);
   if (!stats.inviteDisplay || siteKey === "audiences-me") {
     stats = await readNexusControlStats(session, siteKey, stats, steps);
   }
@@ -524,96 +496,6 @@ export async function runNexusApi(siteConfig = {}, secrets = {}, driverName = "N
         success: ok,
         message: buildVisitMessage(ok, stats, signTime),
         details: { ...stats, signTime, pageTitle: title, status: homeResp.status, clickedSignIn: false, alreadySigned: false, verificationBlocked: false, checkinAction: "api_keepalive" },
-        steps,
-      },
-    };
-  }
-
-  if (siteKey === "ourbits-club") {
-    if (siteConfig.verify_only === true) {
-      steps.push({ label: "HTTP 只读验证", ok: loggedIn, detail: loggedIn ? "仅确认登录态，未访问签到页" : "未确认登录态" });
-      return {
-        handled: true,
-        result: {
-          success: loggedIn,
-          message: loggedIn ? "OurBits 登录状态已确认（仅验证，未执行签到）" : "OurBits 登录状态未确认",
-          details: { ...stats, signTime, pageTitle: title, status: homeResp.status, clickedSignIn: false, alreadySigned: false, verificationBlocked: false, checkinAction: loggedIn ? "api_verified" : "api_login_failed" },
-          steps,
-        },
-      };
-    }
-    if (!loggedIn) {
-      steps.push({ label: "确认登录态", ok: false, detail: "未识别到 OurBits 登录用户，不访问签到页" });
-      return {
-        handled: true,
-        result: {
-          success: false,
-          message: `OurBits 登录态异常，请更新 Cookie；检查时间：${signTime}`,
-          details: { ...stats, signTime, pageTitle: title, status: homeResp.status, clickedSignIn: false, alreadySigned: false, verificationBlocked: false, checkinAction: "api_login_failed" },
-          steps,
-        },
-      };
-    }
-
-    let attendanceResp;
-    let attendanceHtml = "";
-    let attendanceText = "";
-    try {
-      attendanceResp = await session.get("/attendance.php");
-      attendanceHtml = await readText(attendanceResp);
-      attendanceText = htmlToText(attendanceHtml);
-    } catch (err) {
-      const detail = `访问 /attendance.php 失败：${String(err?.message || err).slice(0, 100)}`;
-      steps.push({ label: "HTTP 检查 OurBits 签到状态", ok: false, detail });
-      return { handled: false, reason: detail };
-    }
-
-    const attendanceOk = attendanceResp.status >= 200 && attendanceResp.status < 300;
-    if (!attendanceOk) {
-      steps.push({ label: "HTTP 检查 OurBits 签到状态", ok: false, status: attendanceResp.status, detail: "签到状态页返回非成功状态" });
-      return {
-        handled: true,
-        result: {
-          success: false,
-          message: `OurBits 签到状态未确认：签到页返回 HTTP ${attendanceResp.status}；检查时间：${signTime}`,
-          details: { ...stats, signTime, pageTitle: title, status: homeResp.status, attendanceStatus: attendanceResp.status, clickedSignIn: false, alreadySigned: false, verificationBlocked: false, checkinAction: "api_failed" },
-          steps,
-        },
-      };
-    }
-
-    if (!isOurBitsAlreadySignedText(attendanceText)) {
-      const needsVerification = hasOurBitsTurnstile(attendanceHtml) || hasVerification(attendanceText);
-      steps.push({
-        label: "HTTP 检查 OurBits 签到状态", ok: false, status: attendanceResp.status,
-        detail: needsVerification ? "签到页尚未完成，存在 Turnstile/验证步骤，交由浏览器继续" : "签到页未显示今日已完成",
-      });
-      return { handled: false, reason: needsVerification ? "ourbits_turnstile_required" : "ourbits_attendance_not_confirmed" };
-    }
-
-    stats = sanitizeInstructionalSignStats(
-      siteKey,
-      mergeStats(stats, parsePtStats(attendanceText, siteKey)),
-      attendanceText,
-    );
-    if (stats.bonusGain) stats = { ...stats, rewardName: "魔力值" };
-    stats = {
-      ...stats,
-      signText: `今日已签到${stats.bonusGain ? `，本次签到已得 ${stats.bonusGain}${stats.rewardName ? ` ${stats.rewardName}` : ""}` : ""}`,
-    };
-    steps.push({ label: "HTTP 确认 OurBits 签到状态", ok: true, status: attendanceResp.status, detail: "签到页明确显示今日已经签到" });
-    steps.push({ label: "读取 PT 账号信息", ok: !!stats.username || !!stats.bonus, detail: buildPtInfoDetail(stats) });
-    const messageParts = ["今日已签到"];
-    if (stats.bonusGain) messageParts.push(`本次签到已得 ${stats.bonusGain}${stats.rewardName ? ` ${stats.rewardName}` : ""}`);
-    if (stats.bonus) messageParts.push(`魔力值 ${stats.bonus}`);
-    if (stats.ratio) messageParts.push(`分享率 ${stats.ratio}`);
-    messageParts.push(`检查时间：${signTime}`);
-    return {
-      handled: true,
-      result: {
-        success: true,
-        message: messageParts.join("；"),
-        details: { ...stats, signTime, pageTitle: title, status: homeResp.status, attendanceStatus: attendanceResp.status, clickedSignIn: false, alreadySigned: true, verificationBlocked: false, checkinAction: "api_already_signed" },
         steps,
       },
     };
@@ -783,7 +665,7 @@ export async function runNexusApi(siteConfig = {}, secrets = {}, driverName = "N
       const verifyResp = await session.get("/");
       verifyHtml = await readText(verifyResp);
       const verifyText = htmlToText(verifyHtml);
-      stats = sanitizeInstructionalSignStats(siteKey, mergeStats(stats, parsePtStats(verifyText, siteKey)), verifyText);
+      stats = mergeStats(stats, parsePtStats(verifyText, siteKey));
     } catch (err) {
       steps.push({ label: "刷新签到状态", ok: false, detail: `读取首页失败（站点已返回签到成功）：${String(err?.message || err).slice(0, 80)}` });
     }
@@ -1119,9 +1001,8 @@ export default class NexusPhpDriver extends WebsiteDriver {
         }, siteKey).catch(() => ({ panelText: "", stats: {} }));
       };
       let siteExtra = await readStructuredSiteStats();
-      let stats = sanitizeInstructionalSignStats(siteKey, mergeStats(parsePtStats(`${text}
-${siteExtra.panelText}`, siteKey), siteExtra.stats), `${text}
-${siteExtra.panelText}`);
+      let stats = mergeStats(parsePtStats(`${text}
+${siteExtra.panelText}`, siteKey), siteExtra.stats);
       if (!stats.inviteDisplay) {
         const controlUrl = new URL("/usercp.php", url).toString();
         const controlPage = await context.newPage();
@@ -1165,7 +1046,7 @@ ${siteExtra.panelText}`);
 
       const beforeBonus = stats.bonus || "";
       let clicked = false;
-      let already = siteKey === "ourbits-club" ? false : /[签簽]到已得|已[签簽]到|今日已[签簽]到|已经[签簽]到/.test(text);
+      let already = /[签簽]到已得|已[签簽]到|今日已[签簽]到|已经[签簽]到/.test(text);
       let blocked = false;
       let clickDetail = "未发现签到入口";
       let hasOpenCdCaptchaFrame = false;
@@ -1239,9 +1120,8 @@ ${siteExtra.panelText}`);
                   await page.waitForTimeout(1500);
                   const verifyText = await page.locator("body").innerText({ timeout: 5000 }).catch(() => "");
                   const verifyExtra = await readStructuredSiteStats();
-                  const verifyStats = sanitizeInstructionalSignStats(siteKey, mergeStats(parsePtStats(`${verifyText}
-${verifyExtra.panelText}`, siteKey), verifyExtra.stats), `${verifyText}
-${verifyExtra.panelText}`);
+                  const verifyStats = mergeStats(parsePtStats(`${verifyText}
+${verifyExtra.panelText}`, siteKey), verifyExtra.stats);
                   const verifyGain = bonusDelta(beforeBonus, verifyStats.bonus || stats.bonus);
                   const remainingOpenCdSignEntry = siteKey === "open-cd"
                     ? (await page.locator('#showup, a:has-text("签到"), a:has-text("簽到"), button:has-text("签到"), button:has-text("簽到"), input[value*="签到"], input[value*="簽到"]').count().catch(() => 0)) > 0
@@ -1318,29 +1198,13 @@ ${verifyExtra.panelText}`);
               detail: turnstile.passed ? "验证 token 已生成/页面已继续" : "未生成验证 token，需人工验证或更可信浏览器环境",
             };
             // 只有验证明确通过，或最终确实因此失败时，才展示 Turnstile 步骤。
-            // 个别站点完成签到后不保留 token，需由后续签到页回执单独确认。
             if (turnstile.passed) steps.push(turnstileStep);
           }
           const slideSolved = turnstile.present ? false : await solveSimpleSlideCheck(page, this.name);
           if (slideSolved) {
             steps.push({ label: "通过简单滑块认证", ok: true, detail: "已拖动滑块并刷新签到页" });
           }
-          let ourBitsAttendanceConfirmed = false;
           let afterClickText = await page.locator("body").innerText({ timeout: 5000 }).catch(() => "");
-          if (siteKey === "ourbits-club") {
-            // 首页的“签到已得”可能来自历史奖励；只认签到页对今日状态的明确回执。
-            const verifyResponse = await page.goto(new URL("/attendance.php", url).toString(), {
-              waitUntil: "domcontentloaded", timeout: Math.min(timeout, 20_000),
-            }).catch(() => null);
-            await page.waitForLoadState("networkidle", { timeout: 8_000 }).catch(() => {});
-            afterClickText = await page.locator("body").innerText({ timeout: 5000 }).catch(() => afterClickText);
-            ourBitsAttendanceConfirmed = Boolean(verifyResponse && verifyResponse.status() >= 200 &&
-              verifyResponse.status() < 400 && isOurBitsAlreadySignedText(afterClickText));
-            already = ourBitsAttendanceConfirmed;
-            if (ourBitsAttendanceConfirmed) {
-              steps.push({ label: "确认 OurBits 签到结果", ok: true, detail: "签到页明确显示今日已经签到" });
-            }
-          }
           const clickTotp = await trySubmitTotp(page, totpSecret, this.name, steps);
           if (clickTotp.present && clickTotp.passed) {
             await page.goto(url, { waitUntil: "domcontentloaded", timeout: 20_000 }).catch(() => {});
@@ -1350,11 +1214,9 @@ ${verifyExtra.panelText}`);
           }
           text = afterClickText || text;
           siteExtra = await readStructuredSiteStats();
-          const afterClickStats = sanitizeInstructionalSignStats(siteKey, mergeStats(parsePtStats(`${text}
-${siteExtra.panelText}`, siteKey), siteExtra.stats), `${text}
-${siteExtra.panelText}`);
-          stats = sanitizeInstructionalSignStats(siteKey, mergeStats(stats, afterClickStats), `${text}
-${siteExtra.panelText}`);
+          const afterClickStats = mergeStats(parsePtStats(`${text}
+${siteExtra.panelText}`, siteKey), siteExtra.stats);
+          stats = mergeStats(stats, afterClickStats);
           if (!stats.bonusGain) {
             const gain = bonusDelta(beforeBonus, afterClickStats.bonus || stats.bonus);
             if (gain) stats = { ...stats, bonusGain: gain, rewardName: stats.rewardName || "魔力值" };
@@ -1374,22 +1236,12 @@ ${siteExtra.panelText}`);
               bonusGain: stats.bonusGain || "",
             };
           } else {
-            blocked = !ourBitsAttendanceConfirmed
-              && ((hasOpenCdCaptchaFrame && !openCdCaptchaSolved) || hasVerification(text.replace(/未验证用户\s*\d+|被警告用户\s*\d+|被禁用户\s*\d+/g, "")) || isTwoFactorPage(text, page.url()));
+            blocked = (hasOpenCdCaptchaFrame && !openCdCaptchaSolved) || hasVerification(text.replace(/未验证用户\s*\d+|被警告用户\s*\d+|被禁用户\s*\d+/g, "")) || isTwoFactorPage(text, page.url());
           }
-          already = already || (siteKey === "ourbits-club"
-            ? isOurBitsAlreadySignedText(text)
-            : /[签簽]到已得|已[签簽]到|[签簽]到成功|今日已[签簽]到|已经[签簽]到|本次[签簽]到获得|[签簽]到获得\s*[0-9,.]+\s*个/.test(text));
+          already = already || /[签簽]到已得|已[签簽]到|[签簽]到成功|今日已[签簽]到|已经[签簽]到|本次[签簽]到获得|[签簽]到获得\s*[0-9,.]+\s*个/.test(text);
           if (already && stats.bonusGain) {
             loggedIn = true;
             blocked = false;
-          }
-          if (siteKey === "ourbits-club" && already) {
-            if (stats.bonusGain) stats = { ...stats, rewardName: "魔力值" };
-            stats = {
-              ...stats,
-              signText: `今日已签到${stats.bonusGain ? `，本次签到已得 ${stats.bonusGain}${stats.rewardName ? ` ${stats.rewardName}` : ""}` : ""}`,
-            };
           }
           if (blocked && turnstileStep && turnstileStep.ok === false && !steps.includes(turnstileStep)) {
             steps.push(turnstileStep);
@@ -1409,13 +1261,8 @@ ${siteExtra.panelText}`);
       steps.push({ label: clicked ? "执行签到" : "检查签到状态", ok: !blocked && (already || !clicked), detail: clickDetail });
 
       const implicitNoEntryOk = !clicked && !blocked && loggedIn && ["pt-btschool-club"].includes(siteKey) && (!!stats.bonus || !!stats.username);
-      if (siteKey === "ourbits-club" && clicked && !already && hasOurBitsTurnstile(text)) {
-        blocked = true;
-        stats = { ...stats, signText: "", bonusGain: "", rewardName: "" };
-        steps.push({ label: "确认 OurBits 签到结果", ok: false, detail: "签到页仍显示 Turnstile/验证加载说明，未确认签到成功" });
-      }
-      const gainConfirmsSign = siteKey !== "open-cd" && siteKey !== "ourbits-club" && !!stats.bonusGain;
-      const signConfirmed = implicitNoEntryOk || already || gainConfirmsSign || (siteKey !== "ourbits-club" && /已[签簽]到|[签簽]到成功|本次[签簽]到获得|[签簽]到已得|[签簽]到获得\s*[0-9,.]+\s*个/.test(stats.signText || ""));
+      const gainConfirmsSign = siteKey !== "open-cd" && !!stats.bonusGain;
+      const signConfirmed = implicitNoEntryOk || already || gainConfirmsSign || /已[签簽]到|[签簽]到成功|本次[签簽]到获得|[签簽]到已得|[签簽]到获得\s*[0-9,.]+\s*个/.test(stats.signText || "");
       const ok = status >= 200 && status < 400 && loggedIn && signConfirmed && !blocked;
       const messageParts = [];
       if (blocked) messageParts.push(steps.some(s => /Cloudflare Turnstile/.test(s.label + " " + (s.detail || ""))) ? "签到遇到 Cloudflare Turnstile 验证，需人工验证或更可信浏览器环境" : (steps.some(s => /图片验证码|OpenCD/.test(s.label + " " + (s.detail || ""))) ? "签到遇到图片验证码，OCR 未通过" : "签到遇到验证措施"));
@@ -1433,7 +1280,7 @@ ${siteExtra.panelText}`);
       return {
         success: ok,
         message: messageParts.join("；"),
-        details: { ...stats, signTime, pageTitle: title, status, clickedSignIn: clicked, alreadySigned: already, verificationBlocked: blocked, verificationType: isTwoFactorPage(text, page.url()) ? "2fa" : undefined, twoFactorRequired: isTwoFactorPage(text, page.url()) || undefined, checkinAction: openCdCaptchaSolved ? "captcha_solved" : (siteKey === "ourbits-club" && already ? "browser_signed" : undefined) },
+        details: { ...stats, signTime, pageTitle: title, status, clickedSignIn: clicked, alreadySigned: already, verificationBlocked: blocked, verificationType: isTwoFactorPage(text, page.url()) ? "2fa" : undefined, twoFactorRequired: isTwoFactorPage(text, page.url()) || undefined, checkinAction: openCdCaptchaSolved ? "captcha_solved" : undefined },
         steps,
       };
     } finally {
