@@ -16,8 +16,13 @@ export function kafanCheckinSucceeded({ status, submitText = "", verifyText = ""
   if (!(code >= 200 && code < 400)) return false;
   const submit = compact(submitText);
   const verify = compact(verifyText);
-  if (FAILURE_RE.test(`${submit} ${verify}`.slice(0, 1000))) return false;
-  if (SUCCESS_RE.test(submit) || ALREADY_RE.test(submit) || ALREADY_RE.test(verify)) return true;
+  // The submission response is authoritative. The follow-up list page contains
+  // unrelated rank/forum text that can include words such as “失败” or “登录后”;
+  // do not let that page override an explicit already-signed submission receipt.
+  if (FAILURE_RE.test(submit.slice(0, 1000))) return false;
+  if (SUCCESS_RE.test(submit) || ALREADY_RE.test(submit)) return true;
+  if (FAILURE_RE.test(verify.slice(0, 1000))) return false;
+  if (SUCCESS_RE.test(verify) || ALREADY_RE.test(verify)) return true;
   return Number.isFinite(delta) && delta > 0;
 }
 

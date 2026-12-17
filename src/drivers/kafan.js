@@ -40,6 +40,16 @@ function compactText(text = "") {
   return String(text || "").replace(/\s+/g, " ").trim();
 }
 
+function proxyLogTarget(value = "") {
+  if (!value) return "";
+  try {
+    const url = new URL(value);
+    return `${url.protocol}//${url.host}`;
+  } catch {
+    return "已配置";
+  }
+}
+
 function formatSignTime(date = new Date()) {
   return date.toLocaleString("zh-CN", {
     timeZone: "Asia/Shanghai",
@@ -198,7 +208,7 @@ export default class KafanDriver extends BaseDriver {
     const signTime = formatSignTime();
     const proxy = proxy_url ? { server: proxy_url } : undefined;
 
-    logger.info(`[卡饭] 步骤 1/5：启动 Playwright 浏览器${proxy_url ? `，代理: ${proxy_url}` : ""}`);
+    logger.info(`[卡饭] 步骤 1/5：启动 Playwright 浏览器${proxy_url ? `，代理: ${proxyLogTarget(proxy_url)}` : ""}`);
     const browser = await chromium.launch(buildPlaywrightLaunchOptions({
       executablePath: chromium_executable_path,
       headless: true,
