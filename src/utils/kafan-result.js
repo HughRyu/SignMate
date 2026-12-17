@@ -1,6 +1,6 @@
 const FAILURE_RE = /请先登录|登录后|错误|失败|非法|已关闭/;
 const SUCCESS_RE = /签到成功|签到完成|恭喜|特奖励/;
-const ALREADY_RE = /已经签到|已签到|今日已签到|今天已签到|不要太勤快|下次再来|已签过/;
+const ALREADY_RE = /已经签到|已签到完毕|已签到|无需再次签到|無需再次簽到|今日已签到|今天已签到|不要太勤快|下次再来|已签过/;
 
 function compact(value = "") {
   return String(value || "").replace(/\s+/g, " ").trim();

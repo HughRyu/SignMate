@@ -61,6 +61,17 @@ export function parseBrowserProxy(value = "") {
   }
 }
 
+function normalizePlaywrightProxy(proxy) {
+  if (!proxy) return undefined;
+  if (typeof proxy === "string") return parseBrowserProxy(proxy);
+  const parsed = parseBrowserProxy(proxy.server || "");
+  return {
+    ...(parsed || {}),
+    ...proxy,
+    ...(parsed ? { server: parsed.server } : {}),
+  };
+}
+
 function truthy(value = "") {
   return ["1", "true", "yes", "on", "cloak"].includes(String(value || "").trim().toLowerCase());
 }
@@ -83,6 +94,7 @@ function mergeBrowserArgs(args = []) {
 export function buildPlaywrightLaunchOptions(launchOptions = {}) {
   return {
     ...launchOptions,
+    ...(launchOptions.proxy ? { proxy: normalizePlaywrightProxy(launchOptions.proxy) } : {}),
     args: mergeBrowserArgs(launchOptions.args),
   };
 }
@@ -108,7 +120,7 @@ export function buildCloakLaunchOptions({ headless = true, proxy, args = [], tim
   };
   // CloakBrowser accepts Playwright's proxy object. Flattening it to `server`
   // silently discards HTTP proxy credentials after parseBrowserProxy splits them.
-  if (proxy) options.proxy = typeof proxy === "string" ? parseBrowserProxy(proxy) : { ...proxy };
+  if (proxy) options.proxy = normalizePlaywrightProxy(proxy);
   if (timeout) options.timeout = timeout;
   if (process.env.SIGNMATE_CLOAK_LOCALE || siteConfig.cloak_locale) options.locale = process.env.SIGNMATE_CLOAK_LOCALE || siteConfig.cloak_locale;
   if (process.env.SIGNMATE_CLOAK_TIMEZONE || siteConfig.cloak_timezone) options.timezone = process.env.SIGNMATE_CLOAK_TIMEZONE || siteConfig.cloak_timezone;

@@ -22,7 +22,9 @@ test("HTTP proxy auth is split and preserved through both browser launch adapter
   const proxy = parseBrowserProxy("http://fixture-user:fixture%3Ap%40ss@127.0.0.1:1999");
   assert.deepEqual(proxy, { server: "http://127.0.0.1:1999", username: "fixture-user", password: "fixture:p@ss" });
   assert.deepEqual(buildPlaywrightLaunchOptions({ proxy }).proxy, proxy);
+  assert.deepEqual(buildPlaywrightLaunchOptions({ proxy: { server: "http://fixture-user:fixture%3Ap%40ss@127.0.0.1:1999" } }).proxy, proxy);
   assert.deepEqual(buildCloakLaunchOptions({ proxy }).proxy, proxy);
+  assert.deepEqual(buildCloakLaunchOptions({ proxy: { server: "http://fixture-user:fixture%3Ap%40ss@127.0.0.1:1999" } }).proxy, proxy);
   assert.deepEqual(buildCloakLaunchOptions({ proxy: "http://fixture-user:fixture%3Ap%40ss@127.0.0.1:1999" }).proxy, proxy);
   assert.equal(parseBrowserProxy(""), undefined);
   assert.equal(parseBrowserProxy("127.0.0.1:1999").server, "http://127.0.0.1:1999");

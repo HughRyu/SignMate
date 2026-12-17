@@ -4,6 +4,11 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本遵循语义化版本的 patch 递增节奏。
 
+## [0.1.48] - 2026-12-17
+
+- 修复浏览器启动层没有拆分代理 URL 中认证信息的问题；OurBits 等站点的 Playwright/CloakBrowser 回退不再因 `ERR_INVALID_AUTH_CREDENTIALS` 在打开签到页前退出。
+- 卡饭将站点明确返回的“您已签到完毕，今日已无需再次签到”识别为今日已完成，兼容简繁体文案；手动签到后再次执行不会再误报签到失败。
+
 ## [0.1.47] - 2026-12-16
 
 - OurBits 从保活切换为每日签到：确认首页登录态后访问 `/attendance.php`，仅以签到页“今天已经签到过”的明确回执确认今日状态，并读取魔力值、分享率及本次签到奖励。
